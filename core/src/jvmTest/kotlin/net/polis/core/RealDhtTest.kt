@@ -34,7 +34,7 @@ class RealDhtTest {
             val relaySlot = 10_000 + (0 until 1000).random()
             val relayEntry = DirectoryBoard.entry("prueba${Crypto.randomBytes(6).hex()}.onion:47470")
             relay.writeSlot(relaySlot, relayEntry)
-            println("RELAY escritura: ${relay.diagnostics()}")
+            println("DHT: relay escritura: ${relay.diagnostics()}")
             var viaRelay = emptyList<String>()
             var viaDht = emptyList<String>()
             repeat(5) {
@@ -44,7 +44,7 @@ class RealDhtTest {
                     viaDht = reader.read(listOf(relaySlot))
                 }
             }
-            println("RELAY lectura por relay=${relayEntry in viaRelay} por DHT directa=${relayEntry in viaDht} · ${relay.diagnostics()}")
+            println("DHT: relay lectura por relay=${relayEntry in viaRelay} por DHT directa=${relayEntry in viaDht} · ${relay.diagnostics()}")
         } finally {
             writer.stop(); reader.stop()
         }
