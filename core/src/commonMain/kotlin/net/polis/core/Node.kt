@@ -42,6 +42,8 @@ data class NodeState(
     val observedIps: List<String> = emptyList(),
     val internetStatus: String = "",
     val directoryStatus: String = "",
+    /** Conectado a algún nodo y con su tangle al día: se puede comprobar si un nombre está libre. */
+    val synced: Boolean = false,
     val txCount: Int = 0,
     val chunkVersion: Int = 0,
     /** Últimos sucesos de red (conexiones, cierres, vetos), sin contenido de mensajes. */
@@ -232,7 +234,10 @@ class PolisNode(
         while (true) {
             if (globalDiscovery() && identity != null) {
                 val mine = selfAddresses().firstOrNull { a -> PeerAddress.parse(a)?.let { Addresses.isOnion(it.host) || !Addresses.isLocal(it.host) } == true }
-                val slots = (0 until DirectoryBoard.SLOTS).shuffled().take(8)
+                // Sin nadie conectado se lee el tablón entero: con pocos usuarios, mirar 8 casillas al azar
+                // podía tardar muchos minutos en dar con la del otro móvil.
+                val alone = channelsLock.withLock { channels.isEmpty() }
+                val slots = if (alone) (0 until DirectoryBoard.SLOTS).toList() else (0 until DirectoryBoard.SLOTS).shuffled().take(8)
                 val found = runCatching { dir.read(slots) }.getOrDefault(emptyList())
                     .mapNotNull { DirectoryBoard.parse(it) }
                     .filter { it != mine && allowed(it) }
@@ -251,7 +256,7 @@ class PolisNode(
             }
             // Más a menudo mientras no hay nadie conectado o falta la dirección propia (Tor arrancando).
             val alone = channelsLock.withLock { channels.isEmpty() }
-            delay(if (alone) 60_000 else 30 * 60_000)
+            delay(if (alone) 30_000 else 30 * 60_000)
         }
     }
 
@@ -286,8 +291,19 @@ class PolisNode(
         require(h !in state.value.registry.handles) { "@$h ya está en uso" }
         val id = Identity.create(h)
         mutex.withLock { identity = id; saveIdentity() }
-        publish(KeyPair(id.signPriv.unb64(), id.signPub.unb64()), TxKind.USER, encodeJson(RegisterUser.serializer(), RegisterUser(h, id.boxPub, id.kemPub)))
+        publish(KeyPair(id.signPriv.unb64(), id.signPub.unb64()), TxKind.USER, encodeJson(RegisterUser.serializer(), RegisterUser(h, id.boxPub, id.kemPub, id.allowAdd)))
         startNetwork()
+    }
+
+    /** Permite (o no) que la administración de una organización me añada sin que yo lo pida. Es público. */
+    suspend fun setAllowAdd(allow: Boolean) {
+        val id = mutex.withLock {
+            identity = requireIdentity().copy(allowAdd = allow)
+            saveIdentity()
+            identity!!
+        }
+        publish(KeyPair(id.signPriv.unb64(), id.signPub.unb64()), TxKind.USER,
+            encodeJson(RegisterUser.serializer(), RegisterUser(id.handle, id.boxPub, id.kemPub, allow)))
     }
 
     /** Copia de seguridad de la identidad (claves incluidas) cifrada con contraseña (scrypt + ChaCha20-Poly1305). */
@@ -349,10 +365,21 @@ class PolisNode(
 
     // ------------------------------------------------------------------ organizaciones
 
-    suspend fun createOrg(name: String, description: String, roles: List<Role> = RolePresets.political) {
+    /**
+     * Crea una organización. El nombre debe estar libre en la red: si no hay conexión para
+     * comprobarlo, falla salvo que se pida expresamente crearla sin comprobar ([unchecked]).
+     */
+    suspend fun createOrg(
+        name: String, description: String, roles: List<Role> = RolePresets.political,
+        access: String = OrgAccess.REQUEST, unchecked: Boolean = false,
+    ) {
         val n = Names.normalizeOrg(name)
         require(Names.isValidOrg(n)) { "El #nombre debe tener entre 3 y 32 caracteres: letras, números, - o _" }
-        require(n !in state.value.registry.orgNames) { "#$n ya existe" }
+        require(OrgAccess.isValid(access)) { "Tipo de organización no válido" }
+        require(n !in state.value.registry.orgNames) { "#$n ya existe en la red. Búscala desde «Unirme» o elige otro nombre." }
+        check(unchecked || state.value.synced) {
+            "Aún no estás conectado a la red y no se puede comprobar si #$n está libre. Espera a ver nodos en la pestaña Red."
+        }
         val me = requireIdentity()
         val orgBox = Crypto.x25519KeyPair()
         val orgKem = Crypto.mlkemKeyPair()
@@ -372,10 +399,44 @@ class PolisNode(
             }
             saveIdentity()
         }
-        publish(pseudo, TxKind.ORG, encodeJson(CreateOrg.serializer(), CreateOrg(orgId, n, orgBox.public.b64(), orgKem.public.b64(), salt, keyCommit(key0))))
+        publish(pseudo, TxKind.ORG, encodeJson(CreateOrg.serializer(), CreateOrg(orgId, n, orgBox.public.b64(), orgKem.public.b64(), salt, keyCommit(key0), access)))
         publishGrant(orgId, 0, listOf(me.boxPubs), keysOverride = keys)
         sendAction(orgId, OrgAction.Found(description.take(2000), roles, roles.maxBy { it.rank }.id), bootstrap = true)
         maintain()
+    }
+
+    /** ¿Soy quien fundó la organización? (solo la fundadora puede cambiar el tipo de acceso). */
+    fun isFounder(orgId: String): Boolean {
+        val summary = state.value.registry.orgs[orgId] ?: return false
+        return identity?.pseudonyms?.get(orgId)?.second == summary.founderPseudonym
+    }
+
+    /** Cambia el tipo de acceso. Se publica en abierto (todo el mundo debe saber cómo se entra). */
+    suspend fun setAccess(orgId: String, access: String) {
+        require(OrgAccess.isValid(access)) { "Tipo de organización no válido" }
+        require(isFounder(orgId)) { "Solo quien fundó la organización puede cambiar su tipo" }
+        publish(pseudonym(orgId), TxKind.ORGCFG, encodeJson(OrgConfig.serializer(), OrgConfig(orgId, access)))
+    }
+
+    /** Busca organizaciones por nombre (las mías no salen). */
+    fun searchOrgs(query: String): List<OrgSummary> {
+        val q = Names.normalizeOrg(query)
+        if (q.length < 2) return emptyList()
+        val me = identity?.signPub
+        return state.value.registry.orgs.values
+            .filter { q in it.name && state.value.orgs[it.orgId]?.isMember(me.orEmpty()) != true }
+            .sortedWith(compareBy<OrgSummary> { it.name != q }.thenBy { !it.name.startsWith(q) }.thenBy { it.name })
+            .take(30)
+    }
+
+    /**
+     * Entra (pública) o pide entrar (con solicitud) en una organización encontrada en el buscador,
+     * sin código de invitación. Las privadas solo admiten gente añadida por su administración.
+     */
+    suspend fun joinOrg(orgId: String, note: String = "") {
+        val o = state.value.registry.orgs[orgId] ?: error("Organización no encontrada")
+        check(o.access != OrgAccess.PRIVATE) { "#${o.display} es privada: solo su administración puede añadirte" }
+        requestJoin(orgId, o.name, o.orgBoxPub, o.orgKemPub, note)
     }
 
     /** Une a una organización a partir de un código de invitación: añade sus nodos y pide el ingreso. */
@@ -423,6 +484,19 @@ class PolisNode(
         val org = orgOrFail(orgId)
         val pub = BoxPub.of(join.boxPub, join.kemPub) ?: error("La solicitud no trae claves válidas")
         sendAction(orgId, OrgAction.AddMember(join.identity, join.boxPub, roleId, join.kemPub))
+        publishGrant(orgId, org.currentEpoch, listOf(pub))
+        maintain()
+    }
+
+    /** Añade directamente a alguien por su @usuario, si esa persona permite que la añadan. */
+    suspend fun addMember(orgId: String, member: String, roleId: String) {
+        val org = orgOrFail(orgId)
+        val user = state.value.registry.users[member] ?: error("Usuario desconocido")
+        check(!org.isMember(member)) { "@${user.display} ya es miembro" }
+        check(user.allowAdd) { "@${user.display} no permite que le añadan a organizaciones. Pídele que solicite entrar." }
+        val pub = BoxPub.of(user.boxPub, user.kemPub) ?: error("@${user.display} no tiene claves válidas")
+        sendAction(orgId, OrgAction.AddMember(member, user.boxPub, roleId, user.kemPub))
+        if (orgOrFail(orgId).isMember(member).not()) error("No tienes permiso para añadir con ese cargo")
         publishGrant(orgId, org.currentEpoch, listOf(pub))
         maintain()
     }
@@ -821,7 +895,7 @@ class PolisNode(
         val reg = state.value.registry
         val list = channelsLock.withLock { channels.values.map { PeerInfo(it.peerId, reg.handleOf(it.peerId), it.remote.toString()) } }
         val known = mutex.withLock { knownAddresses.toList() }
-        _state.update { it.copy(peers = list, knownAddresses = known) }
+        _state.update { it.copy(peers = list, knownAddresses = known, synced = it.synced && list.isNotEmpty()) }
     }
 
     private suspend fun broadcast(msg: Wire, except: SecureChannel? = null) {
@@ -841,6 +915,8 @@ class PolisNode(
             is Wire.Tips -> {
                 val unknown = mutex.withLock { msg.ids.take(500).filter { it.length == 64 && it !in tangle } }
                 if (unknown.isNotEmpty()) from.send(Wire.GetTx(unknown.take(200)))
+                // Conocemos todo lo que tiene este nodo: ya se puede comprobar si un nombre está libre.
+                else if (!state.value.synced) _state.update { it.copy(synced = true) }
             }
             is Wire.GetTx -> {
                 val wires = mutex.withLock { msg.ids.take(200).mapNotNull { tangle[it]?.wire() } }
@@ -961,9 +1037,11 @@ class PolisNode(
             val now = nowMillis()
             // Si mi @usuario no está en el registro (datos de una versión anterior o copia restaurada), se vuelve a publicar.
             val registered = state.value.registry.users[my]
-            if ((registered == null || registered.kemPub != me.kemPub || registered.boxPub != me.boxPub) && attempt("user")) {
+            val stale = registered == null || registered.kemPub != me.kemPub || registered.boxPub != me.boxPub || registered.allowAdd != me.allowAdd
+            if (stale && attempt("user")) {
                 runCatching {
-                    publish(KeyPair(me.signPriv.unb64(), me.signPub.unb64()), TxKind.USER, encodeJson(RegisterUser.serializer(), RegisterUser(me.handle, me.boxPub, me.kemPub)))
+                    publish(KeyPair(me.signPriv.unb64(), me.signPub.unb64()), TxKind.USER,
+                        encodeJson(RegisterUser.serializer(), RegisterUser(me.handle, me.boxPub, me.kemPub, me.allowAdd)))
                 }
             }
             for (org in state.value.orgs.values) {
@@ -978,10 +1056,29 @@ class PolisNode(
                         if ((p.creator == my || (org.isAdmin(my) && creatorGone)) && attempt("close:${p.id}")) closePoll(org.orgId, p.id)
                     }
                     if (org.isAdmin(my) || org.can(my, Perm.EDIT_ACCOUNTS)) maintainFinance(org)
+                    // Quien entra solo en una organización pública necesita las claves: se las da cualquier miembro conectado.
+                    for (m in org.awaitingKeys) {
+                        if (m != my && attempt("keys:${org.orgId}:$m")) scope.launch { deliverKeys(org.orgId, m, org.isAdmin(my)) }
+                    }
                 }
             }
         } finally {
             maintaining.unlock()
+        }
+    }
+
+    /**
+     * Entrega las claves a quien entró en una organización pública. Se espera un rato al azar (menos
+     * la administración) para que, si hay varios miembros conectados, normalmente lo haga solo uno.
+     */
+    private suspend fun deliverKeys(orgId: String, member: String, admin: Boolean) {
+        delay(if (admin) kotlin.random.Random.nextLong(0, 3_000) else kotlin.random.Random.nextLong(5_000, 30_000))
+        runCatching {
+            val org = state.value.orgs[orgId] ?: return
+            if (member !in org.awaitingKeys) return
+            val pub = org.members[member]?.boxPubs ?: return
+            publishGrant(orgId, org.currentEpoch, listOf(pub))
+            sendAction(orgId, OrgAction.KeysSent(member, org.currentEpoch))
         }
     }
 

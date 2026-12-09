@@ -30,7 +30,7 @@ class TorPathTest {
                 while (!a.state.value.ready || !b.state.value.ready) delay(50)
                 a.createIdentity("tor_a")
                 b.createIdentity("tor_b")
-                a.createOrg("clandestina", "")
+                a.createOrg("clandestina", "", unchecked = true)
                 val orgId = a.state.value.orgs.keys.single()
                 val code = a.inviteCode(orgId)
                 val invite = InviteCode.decode(code)!!

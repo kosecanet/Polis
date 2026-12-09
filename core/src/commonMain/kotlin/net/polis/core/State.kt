@@ -2,11 +2,24 @@ package net.polis.core
 
 // ---------- Vistas calculadas a partir del tangle ----------
 
-data class UserView(val signPub: String, val handle: String, val boxPub: String, val display: String, val kemPub: String = "")
+data class UserView(
+    val signPub: String, val handle: String, val boxPub: String, val display: String, val kemPub: String = "",
+    /** Permiso actual para que la administración de una organización le añada. */
+    val allowAdd: Boolean = false,
+    /** Historial de ese permiso (hora, valor), para juzgar cada alta según el permiso de su momento. */
+    val addPolicy: List<Pair<Long, Boolean>> = emptyList(),
+) {
+    fun allowsAddAt(time: Long): Boolean = addPolicy.lastOrNull { it.first <= time }?.second ?: false
+}
 
 data class OrgSummary(
     val orgId: String, val name: String, val orgBoxPub: String, val orgKemPub: String,
     val txId: String, val keyCommit: String, val display: String,
+    /** Tipo de acceso vigente ([OrgAccess]) y el inicial (el del registro). */
+    val access: String = OrgAccess.REQUEST,
+    val initialAccess: String = OrgAccess.REQUEST,
+    /** Seudónimo que firmó el registro: el único que puede cambiar el tipo de acceso. */
+    val founderPseudonym: String = "",
 )
 
 data class MemberView(
@@ -111,6 +124,9 @@ data class OrgView(
     val orgKemPub: String = "",
     /** Trozos de archivos legítimos de esta organización (los únicos que se descargan y guardan). */
     val wantedChunks: Set<String> = emptySet(),
+    val access: String = OrgAccess.REQUEST,
+    /** Entraron solos (organización pública) y aún nadie ha avisado de que les ha entregado las claves. */
+    val awaitingKeys: Set<String> = emptySet(),
 ) {
     companion object {
         const val DEFAULT_COLOR = "#37474F"
@@ -157,6 +173,19 @@ object StateBuilder {
         val handles = LinkedHashMap<String, MutableList<String>>()
         val orgs = LinkedHashMap<String, OrgSummary>()
         val orgNames = LinkedHashMap<String, MutableList<String>>()
+        val byId by lazy { ordered.toMap() }
+        /** ¿[ancestor] está entre los antecesores de [tx]? Es decir, ¿quien la creó ya lo conocía? */
+        fun knew(ancestor: String, tx: Tx): Boolean {
+            val seen = HashSet<String>()
+            val stack = ArrayDeque(tx.parents)
+            while (stack.isNotEmpty()) {
+                val p = stack.removeLast()
+                if (p == ancestor) return true
+                if (!seen.add(p)) continue
+                byId[p]?.let { stack.addAll(it.parents) }
+            }
+            return false
+        }
         for ((id, tx) in ordered) {
             when (tx.kind) {
                 TxKind.USER -> {
@@ -168,7 +197,9 @@ object StateBuilder {
                     val existing = users[tx.author]
                     // Una identidad solo tiene un @usuario (lo firma con su propia clave); puede renovar sus claves de cifrado.
                     if (existing != null && existing.handle != h) continue
-                    users[tx.author] = UserView(tx.author, h, body.boxPub, h, body.kemPub.ifEmpty { existing?.kemPub.orEmpty() })
+                    val policy = (existing?.addPolicy.orEmpty() + (tx.time to body.allowAdd)).sortedBy { it.first }.takeLast(50)
+                    users[tx.author] = UserView(tx.author, h, body.boxPub, h, body.kemPub.ifEmpty { existing?.kemPub.orEmpty() },
+                        allowAdd = body.allowAdd, addPolicy = policy)
                     if (existing == null) handles.getOrPut(h) { ArrayList() } += tx.author
                 }
                 TxKind.ORG -> {
@@ -177,8 +208,19 @@ object StateBuilder {
                     if (!Names.isValidOrg(n) || body.orgId in orgs) continue
                     if (body.orgId != CreateOrg.deriveId(tx.author, body.orgBoxPub, body.orgKemPub, body.salt)) continue
                     if (BoxPub.of(body.orgBoxPub, body.orgKemPub) == null || body.keyCommit.length != 64) continue
-                    orgs[body.orgId] = OrgSummary(body.orgId, n, body.orgBoxPub, body.orgKemPub, id, body.keyCommit, n)
+                    // Nombre ya registrado y quien lo crea lo sabía (el registro anterior está entre sus antecesores):
+                    // no vale. Si se crearon a la vez sin conocerse, se aceptan las dos y se distinguen por huella.
+                    if (orgNames[n].orEmpty().any { other -> knew(orgs[other]!!.txId, tx) }) continue
+                    val access = body.access.takeIf { OrgAccess.isValid(it) } ?: OrgAccess.REQUEST
+                    orgs[body.orgId] = OrgSummary(body.orgId, n, body.orgBoxPub, body.orgKemPub, id, body.keyCommit, n,
+                        access = access, initialAccess = access, founderPseudonym = tx.author)
                     orgNames.getOrPut(n) { ArrayList() } += body.orgId
+                }
+                TxKind.ORGCFG -> {
+                    val body = decodeOrNull(OrgConfig.serializer(), tx.body) ?: continue
+                    val o = orgs[body.orgId] ?: continue
+                    if (tx.author != o.founderPseudonym || !OrgAccess.isValid(body.access)) continue
+                    orgs[body.orgId] = o.copy(access = body.access)
                 }
             }
         }
@@ -293,12 +335,17 @@ object StateBuilder {
         val orgCommits = commits.org.mapValues { it.value.toMutableSet() }.toMutableMap()
         val finCommits = commits.finance.mapValues { it.value.toMutableSet() }.toMutableMap()
         val wanted = HashSet<String>()
+        var access = summary.initialAccess
+        val awaiting = LinkedHashSet<String>()
+        /** Expulsados por otros: no pueden volver a entrar solos en una organización pública. */
+        val expelled = HashSet<String>()
 
         fun view() = OrgView(
             orgId, summary.display, summary.orgBoxPub, description, founder, roles, members,
             debates.values.toList(), joins.values.toList(), validKeys.keys.maxOrNull() ?: 0,
             color, logo, polls.values.toList(), ledger.values.toList(), voteKeys,
             financeAccess.mapValues { it.value.toSet() }, validKeys, validFinance, validBoxPriv, validKemPriv, summary.orgKemPub, wanted,
+            access = access, awaitingKeys = awaiting.toSet(),
         )
 
         fun openOrgMsg(tx: Tx): Pair<OrgMsg, ByteArray>? {
@@ -311,6 +358,11 @@ object StateBuilder {
 
         for ((id, tx) in ordered) {
             when (tx.kind) {
+                TxKind.ORGCFG -> {
+                    val cfg = decodeOrNull(OrgConfig.serializer(), tx.body) ?: continue
+                    if (cfg.orgId == orgId && tx.author == summary.founderPseudonym && OrgAccess.isValid(cfg.access)) access = cfg.access
+                }
+
                 TxKind.JOIN -> {
                     if (validBoxPriv.isBlank()) continue
                     val jr = decodeOrNull(JoinRequest.serializer(), tx.body) ?: continue
@@ -324,6 +376,15 @@ object StateBuilder {
                         Crypto.ed25519Verify(inner.identity.unb64(), inner.signingBytes(orgId), inner.sig.unb64())
                     }.getOrDefault(false)
                     if (!ok || inner.identity in members) continue
+                    // Organización pública: entra al momento con el cargo más bajo. Cualquier miembro conectado
+                    // le entregará las claves (ver [OrgView.awaitingKeys]).
+                    val entryRole = roles.values.minByOrNull { it.rank }
+                    if (access == OrgAccess.PUBLIC && entryRole != null && inner.identity !in expelled) {
+                        members[inner.identity] = MemberView(inner.identity, registry.handleOf(inner.identity), inner.boxPub, entryRole.id, false, inner.kemPub)
+                        awaiting += inner.identity
+                        joins.remove(inner.identity)
+                        continue
+                    }
                     if (joins.size >= 200 && inner.identity !in joins) continue
                     joins[inner.identity] = JoinView(inner.identity, registry.handleOf(inner.identity), inner.boxPub, inner.note, tx.time, inner.kemPub)
                 }
@@ -379,8 +440,14 @@ object StateBuilder {
                             if (!isAdmin && role.rank >= myRank) continue
                             if (action.member in members) continue
                             if (BoxPub.of(action.boxPub, action.kemPub) == null) continue
+                            // Solo se puede añadir a quien lo ha pedido o a quien permite que le añadan.
+                            // (Sin la clave privada de la organización no se ven las solicitudes: no se puede comprobar.)
+                            val requested = action.member in joins
+                            val consents = registry.users[action.member]?.allowsAddAt(tx.time) == true
+                            if (validBoxPriv.isNotBlank() && !requested && !consents) continue
                             members[action.member] = MemberView(action.member, registry.handleOf(action.member), action.boxPub, role.id, false, action.kemPub)
                             joins.remove(action.member)
+                            expelled.remove(action.member)
                         }
                         is OrgAction.SetRole -> {
                             val target = members[action.member] ?: continue
@@ -402,6 +469,11 @@ object StateBuilder {
                             if (!allowed) continue
                             members.remove(action.member)
                             voteKeys.remove(action.member)
+                            awaiting.remove(action.member)
+                            if (actor != target.identity) expelled += target.identity
+                        }
+                        is OrgAction.KeysSent -> {
+                            if (action.member in members) awaiting.remove(action.member)
                         }
                         is OrgAction.NewEpoch -> {
                             if (!isAdmin && !cur.can(actor, Perm.MANAGE_MEMBERS)) continue

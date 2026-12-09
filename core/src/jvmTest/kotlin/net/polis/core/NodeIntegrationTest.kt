@@ -48,7 +48,7 @@ class NodeIntegrationTest {
             c.createIdentity("carla")
             assertEquals("beto", b.state.value.identity!!.handle)
 
-            a.createOrg("#Partido-Verde", "Organización de prueba")
+            a.createOrg("#Partido-Verde", "Organización de prueba", unchecked = true)
             val orgId = a.state.value.orgs.keys.single()
             val orgA = a.state.value.orgs[orgId]!!
             assertEquals("partido-verde", orgA.name)

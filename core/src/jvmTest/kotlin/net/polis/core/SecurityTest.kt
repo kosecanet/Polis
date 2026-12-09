@@ -37,7 +37,7 @@ class SecurityTest {
         return sim.add(pseudo, TxKind.MSG, encodeJson(OrgMsg.serializer(), OrgMsg(f.orgId, epoch, ct.b64())), time)
     }
 
-    private fun found(name: String = "partido"): Founding {
+    private fun found(name: String = "partido", access: String = OrgAccess.REQUEST): Founding {
         val sim = Sim()
         val founder = Crypto.ed25519KeyPair()
         val founderBox = Crypto.x25519KeyPair()
@@ -50,7 +50,7 @@ class SecurityTest {
         val salt = Crypto.randomBytes(16).b64()
         val orgId = CreateOrg.deriveId(pseudo.public.b64(), orgBox.public.b64(), orgKem.public.b64(), salt)
         sim.add(pseudo, TxKind.ORG, encodeJson(CreateOrg.serializer(),
-            CreateOrg(orgId, name, orgBox.public.b64(), orgKem.public.b64(), salt, keyCommit(key0))))
+            CreateOrg(orgId, name, orgBox.public.b64(), orgKem.public.b64(), salt, keyCommit(key0), access)))
         val f = Founding(sim, orgId, key0, orgBox, orgKem, founder, pseudo, founderBox, founderKem)
         msg(sim, f, founder, pseudo, OrgAction.Found("", listOf(boss, editor, member), "presi"))
         return f
@@ -196,5 +196,97 @@ class SecurityTest {
         val v = view(f)!!
         assertTrue(v.debates.single().posts.isEmpty())
         assertTrue(v.wantedChunks.isEmpty(), "No se descargan trozos de publicaciones rechazadas")
+    }
+
+    // ---------------------------------------------------------------- tipos de acceso
+
+    private fun join(f: Founding, who: KeyPair, box: KeyPair, kem: KeyPair): Tx {
+        val p = Crypto.ed25519KeyPair()
+        val inner = JoinInner(who.public.b64(), box.public.b64(), kem.public.b64(), "x", p.public.b64(), "")
+        val signed = inner.copy(sig = Crypto.ed25519Sign(who.private, inner.signingBytes(f.orgId)).b64())
+        val sealed = SealedBox.seal(BoxPub(f.orgBox.public, f.orgKem.public), encodeJson(JoinInner.serializer(), signed).utf8())
+        return f.sim.add(p, TxKind.JOIN, encodeJson(JoinRequest.serializer(), JoinRequest(f.orgId, sealed.b64())))
+    }
+
+    @Test
+    fun takenNameCannotBeRegisteredKnowingly() {
+        val f = found()
+        val other = Crypto.ed25519KeyPair()
+        val box = Crypto.x25519KeyPair()
+        val kem = Crypto.mlkemKeyPair().public.b64()
+        // Por defecto la nueva transacción aprueba las anteriores: quien la crea conocía la original.
+        f.sim.add(other, TxKind.ORG, encodeJson(CreateOrg.serializer(),
+            CreateOrg(CreateOrg.deriveId(other.public.b64(), box.public.b64(), kem, "s"), "partido", box.public.b64(), kem, "s",
+                keyCommit(Crypto.randomBytes(32).b64()))))
+        val reg = StateBuilder.registry(f.sim.ordered())
+        assertEquals(listOf(f.orgId), reg.orgNames["partido"], "El nombre ya estaba ocupado y se sabía: la copia no vale")
+        assertEquals("partido", reg.orgs[f.orgId]!!.display)
+    }
+
+    @Test
+    fun publicOrgLetsAnyoneInAtOnce() {
+        val f = found(access = OrgAccess.PUBLIC)
+        val joiner = Crypto.ed25519KeyPair()
+        join(f, joiner, Crypto.x25519KeyPair(), Crypto.mlkemKeyPair())
+        val v = view(f)!!
+        val id = joiner.public.b64()
+        assertTrue(v.isMember(id), "En una pública se entra sin aprobación")
+        assertEquals("miembro", v.members[id]!!.roleId, "Con el cargo más bajo")
+        assertTrue(id in v.awaitingKeys)
+        assertTrue(v.pendingJoins.isEmpty())
+        msg(f.sim, f, f.founder, f.founderPseudo, OrgAction.KeysSent(id, 0))
+        assertFalse(id in view(f)!!.awaitingKeys)
+    }
+
+    @Test
+    fun requestOrgNeedsApproval() {
+        val f = found(access = OrgAccess.REQUEST)
+        val joiner = Crypto.ed25519KeyPair()
+        join(f, joiner, Crypto.x25519KeyPair(), Crypto.mlkemKeyPair())
+        val v = view(f)!!
+        assertFalse(v.isMember(joiner.public.b64()))
+        assertEquals(listOf(joiner.public.b64()), v.pendingJoins.map { it.identity })
+    }
+
+    @Test
+    fun expelledCannotWalkBackIntoPublicOrg() {
+        val f = found(access = OrgAccess.PUBLIC)
+        val joiner = Crypto.ed25519KeyPair()
+        val box = Crypto.x25519KeyPair()
+        val kem = Crypto.mlkemKeyPair()
+        join(f, joiner, box, kem)
+        msg(f.sim, f, f.founder, f.founderPseudo, OrgAction.RemoveMember(joiner.public.b64()))
+        join(f, joiner, box, kem)
+        val v = view(f)!!
+        assertFalse(v.isMember(joiner.public.b64()), "Tras una expulsión no se vuelve a entrar solo")
+        assertEquals(listOf(joiner.public.b64()), v.pendingJoins.map { it.identity }, "Queda como solicitud")
+    }
+
+    @Test
+    fun addingByNameNeedsThePersonsPermission() {
+        val f = found(access = OrgAccess.PRIVATE)
+        val user = Crypto.ed25519KeyPair()
+        val box = Crypto.x25519KeyPair()
+        val kem = Crypto.mlkemKeyPair()
+        f.sim.add(user, TxKind.USER, encodeJson(RegisterUser.serializer(), RegisterUser("lucia", box.public.b64(), kem.public.b64(), allowAdd = false)))
+        val add = OrgAction.AddMember(user.public.b64(), box.public.b64(), "miembro", kem.public.b64())
+        msg(f.sim, f, f.founder, f.founderPseudo, add)
+        assertFalse(view(f)!!.isMember(user.public.b64()), "Sin su permiso no se le puede añadir")
+        f.sim.add(user, TxKind.USER, encodeJson(RegisterUser.serializer(), RegisterUser("lucia", box.public.b64(), kem.public.b64(), allowAdd = true)))
+        msg(f.sim, f, f.founder, f.founderPseudo, add)
+        assertTrue(view(f)!!.isMember(user.public.b64()), "Con su permiso, sí")
+    }
+
+    @Test
+    fun onlyTheFounderChangesTheAccessType() {
+        val f = found(access = OrgAccess.REQUEST)
+        f.sim.add(Crypto.ed25519KeyPair(), TxKind.ORGCFG, encodeJson(OrgConfig.serializer(), OrgConfig(f.orgId, OrgAccess.PUBLIC)))
+        assertEquals(OrgAccess.REQUEST, StateBuilder.registry(f.sim.ordered()).orgs[f.orgId]!!.access)
+        f.sim.add(f.founderPseudo, TxKind.ORGCFG, encodeJson(OrgConfig.serializer(), OrgConfig(f.orgId, OrgAccess.PUBLIC)))
+        assertEquals(OrgAccess.PUBLIC, StateBuilder.registry(f.sim.ordered()).orgs[f.orgId]!!.access)
+        // A partir del cambio, quien pide entrar entra directamente.
+        val joiner = Crypto.ed25519KeyPair()
+        join(f, joiner, Crypto.x25519KeyPair(), Crypto.mlkemKeyPair())
+        assertTrue(view(f)!!.isMember(joiner.public.b64()))
     }
 }

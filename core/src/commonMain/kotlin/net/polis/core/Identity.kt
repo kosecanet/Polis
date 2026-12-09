@@ -70,6 +70,8 @@ data class Identity(
     val dmRead: Map<String, Long> = emptyMap(),
     /** Códigos de contacto añadidos (claves para escribir aunque aún no se haya sincronizado el registro). */
     val contactCards: Map<String, ContactCard> = emptyMap(),
+    /** Permite que la administración de una organización me añada sin que yo lo pida. */
+    val allowAdd: Boolean = false,
 ) {
     val boxKeyPair: KeyPair get() = KeyPair(boxPriv.unb64(), boxPub.unb64())
     val boxKeys: BoxKeys get() = BoxKeys(boxKeyPair, kemPriv.unb64(), kemPub.unb64())

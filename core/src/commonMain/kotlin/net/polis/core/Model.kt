@@ -76,7 +76,38 @@ object TxKind {
     const val BALLOT = "ballot"
     /** Mensaje directo: autor de un solo uso y cajas selladas (destinatario y copia propia). */
     const val DM = "dm"
+    /** Cambio público del tipo de acceso de una organización. Autor: seudónimo fundador. */
+    const val ORGCFG = "orgcfg"
 }
+
+/** Cómo se entra en una organización. Es público: lo ve cualquiera en el buscador. */
+object OrgAccess {
+    /** Cualquiera entra al momento con el cargo más bajo. */
+    const val PUBLIC = "public"
+    /** Cualquiera puede pedir entrar; quien gestiona miembros acepta o no. */
+    const val REQUEST = "request"
+    /** Aparece en el buscador, pero solo la administración añade gente (por @usuario o con código). */
+    const val PRIVATE = "private"
+
+    val all = listOf(PUBLIC, REQUEST, PRIVATE)
+    fun isValid(a: String) = a in all
+
+    fun label(a: String) = when (a) {
+        PUBLIC -> "Pública"
+        PRIVATE -> "Privada"
+        else -> "Pública con solicitud"
+    }
+
+    fun description(a: String) = when (a) {
+        PUBLIC -> "Cualquiera puede entrar al momento con el cargo más bajo."
+        PRIVATE -> "Se ve en el buscador, pero solo la administración puede añadir gente."
+        else -> "Cualquiera puede pedir entrar; quien gestiona miembros lo acepta."
+    }
+}
+
+/** Cambio de tipo de acceso, firmado por el seudónimo fundador (solo la fundadora puede hacerlo). */
+@Serializable
+data class OrgConfig(val orgId: String, val access: String)
 
 /**
  * Mensaje directo en el tangle. Desde fuera solo se ven dos cajas selladas anónimas y los
@@ -100,9 +131,12 @@ data class DmInner(
     }
 }
 
-/** Registro público de un @usuario. Autor: clave de identidad. */
+/**
+ * Registro público de un @usuario. Autor: clave de identidad.
+ * [allowAdd]: permite que la administración de una organización le añada sin que lo pida.
+ */
 @Serializable
-data class RegisterUser(val handle: String, val boxPub: String, val kemPub: String = "")
+data class RegisterUser(val handle: String, val boxPub: String, val kemPub: String = "", val allowAdd: Boolean = false)
 
 /**
  * Registro público de una #organización. Autor: seudónimo del fundador.
@@ -118,6 +152,8 @@ data class CreateOrg(
     val orgKemPub: String,
     val salt: String,
     val keyCommit: String,
+    /** Tipo de acceso inicial ([OrgAccess]). Las organizaciones antiguas son de solicitud. */
+    val access: String = OrgAccess.REQUEST,
 ) {
     companion object {
         fun deriveId(author: String, orgBoxPub: String, orgKemPub: String, salt: String): String =
@@ -195,6 +231,10 @@ sealed class OrgAction {
 
     @Serializable @SerialName("remove")
     data class RemoveMember(val member: String) : OrgAction()
+
+    /** Aviso de que ya se han entregado las claves a quien entró solo en una organización pública. */
+    @Serializable @SerialName("keyssent")
+    data class KeysSent(val member: String, val epoch: Int) : OrgAction()
 
     /** Nueva clave de la organización tras una expulsión: solo se publica su compromiso (hash). */
     @Serializable @SerialName("epoch")
