@@ -41,7 +41,7 @@ class DiscoveryTest {
             waitFor("A recibe el mensaje", listOf(a, b)) { a.state.value.conversations.any { it.messages.isNotEmpty() } }
             assertEquals("Te he encontrado sin invitación", a.state.value.conversations.single().messages.single().text)
             // A ve el registro de B: en la red global el nombre ya figura como ocupado.
-            assertTrue("beto_global" in a.state.value.registry.handles)
+            waitFor("A ve registrado a @beto_global", listOf(a, b)) { "beto_global" in a.state.value.registry.handles }
             // El tablón solo contiene direcciones .onion, nunca IPs.
             assertFalse(board.read((0 until DirectoryBoard.SLOTS).toList()).any { e -> DirectoryBoard.parse(e)?.contains(".onion") != true })
         } finally {
