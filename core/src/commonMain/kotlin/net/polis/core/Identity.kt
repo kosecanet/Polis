@@ -58,8 +58,8 @@ data class Identity(
     val requested: Map<String, String> = emptyMap(),
     /** orgId -> token de la invitación usada (punto de encuentro hasta ser admitido). */
     val requestedTokens: Map<String, String> = emptyMap(),
-    /** orgId -> claves de voto P-256 (priv, pub). */
-    val voteKeys: Map<String, Pair<String, String>> = emptyMap(),
+    /** pollId -> clave de voto ML-DSA de un solo uso (priv, pub) para el voto secreto. */
+    val pollKeys: Map<String, Pair<String, String>> = emptyMap(),
     /** orgId -> invitación abierta (token, caducidad en ms). */
     val invites: Map<String, Pair<String, Long>> = emptyMap(),
     /** Contactos aceptados explícitamente (sus mensajes no van a "solicitudes"). */

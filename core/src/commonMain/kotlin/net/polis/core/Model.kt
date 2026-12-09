@@ -279,10 +279,17 @@ sealed class OrgAction {
 
     // ---- Votaciones ----
 
-    /** Clave pública de voto del miembro (P-256), necesaria para el voto secreto. */
-    @Serializable @SerialName("votekey")
-    data class VoteKey(val key: String) : OrgAction()
-
+    /**
+     * Votación. El voto secreto es poscuántico y funciona por mezcla (mixnet de Chaum):
+     *  1. Inscripción (hasta [registerUntil]): cada persona del censo crea una clave de voto ML-DSA de un
+     *     solo uso y envía el resumen de su clave pública dentro de sobres cifrados por capas, una para
+     *     cada mezclador ([VoteRegister], firmado con su identidad: demuestra que está en el censo).
+     *  2. Mezcla: cada mezclador, por orden, quita su capa, baraja y publica el resultado ([MixPart]).
+     *     El último publica la lista de claves de voto, sin que se sepa de quién es cada una.
+     *  3. Votación: cada papeleta va firmada con una de esas claves ([SecretBallot]); una por clave.
+     * Nadie puede saber quién votó qué mientras al menos un mezclador no revele cómo barajó.
+     * Cada votante comprueba que su clave está en la lista final; si falta, lo denuncia ([KeyMissing]).
+     */
     @Serializable @SerialName("poll")
     data class CreatePoll(
         val pollId: String,
@@ -293,9 +300,23 @@ sealed class OrgAction {
         val secret: Boolean,
         val closesAt: Long,
         val minRank: Int,
-        /** Solo voto secreto: claves de voto con derecho, fijadas al convocar. */
-        val eligible: List<String> = emptyList(),
+        /** Voto secreto: mezcladores (identidades de miembros), en orden. */
+        val mixers: List<String> = emptyList(),
+        /** Voto secreto: fin del plazo de inscripción. */
+        val registerUntil: Long = 0,
     ) : OrgAction()
+
+    /** Inscripción en un voto secreto: sobre por capas con el resumen de la clave de voto. */
+    @Serializable @SerialName("voteregister")
+    data class VoteRegister(val pollId: String, val onion: String) : OrgAction()
+
+    /** Resultado (parcial) de un paso de mezcla. En el último paso, [items] son resúmenes de claves de voto (hex). */
+    @Serializable @SerialName("mix")
+    data class MixPart(val pollId: String, val step: Int, val part: Int, val parts: Int, val items: List<String>) : OrgAction()
+
+    /** Denuncia de un votante: su clave no está en la lista final. */
+    @Serializable @SerialName("keymissing")
+    data class KeyMissing(val pollId: String) : OrgAction()
 
     /** Voto nominal (se puede cambiar hasta el cierre). */
     @Serializable @SerialName("vote")
@@ -340,10 +361,14 @@ data class LedgerData(
 
 /** Papeleta secreta (cifrada con la clave de la organización dentro de un [OrgMsg]). */
 @Serializable
-data class SecretBallot(val pollId: String, val choices: List<Int>, val ring: RingSignature) {
+data class SecretBallot(val pollId: String, val choices: List<Int>, val votePub: String, val sig: String) {
+    /** Identificador público de la papeleta: resumen de la clave de voto (el que aparece en la lista final). */
+    val keyHash: String get() = keyHashOf(votePub)
+
     companion object {
         fun message(orgId: String, pollId: String, choices: List<Int>) = "polis-ballot|$orgId|$pollId|${choices.joinToString(",")}".utf8()
-        fun context(orgId: String, pollId: String) = "polis-poll|$orgId|$pollId".utf8()
+        fun keyHashOf(votePub: String) = Crypto.sha256("polis-votekey|$votePub".utf8()).hex()
+        const val MAX_MIXERS = 5
     }
 }
 

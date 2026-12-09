@@ -173,22 +173,18 @@ class SecurityTest {
     }
 
     @Test
-    fun voteKeyCannotBeCopiedAndExcludedBallotIsDetectable() {
+    fun excludedBallotIsDetectable() {
         val f = found()
         val m = Crypto.ed25519KeyPair()
         val mPseudo = Crypto.ed25519KeyPair()
         allowAdd(f, m)
         msg(f.sim, f, f.founder, f.founderPseudo, OrgAction.AddMember(m.public.b64(), Crypto.x25519KeyPair().public.b64(), "miembro", Crypto.mlkemKeyPair().public.b64()))
-        val fk = Ring.keyPair().public.b64()
-        msg(f.sim, f, f.founder, f.founderPseudo, OrgAction.VoteKey(fk))
-        msg(f.sim, f, m, mPseudo, OrgAction.VoteKey(fk))
         msg(f.sim, f, f.founder, f.founderPseudo, OrgAction.CreatePoll("p1", "¿Sí?", "", listOf("Sí", "No"), 1, false, nowMillis() + 3600_000, 0))
         msg(f.sim, f, m, mPseudo, OrgAction.Vote("p1", listOf(0)))
         // Quien cierra deja fuera el voto de m.
         msg(f.sim, f, f.founder, f.founderPseudo, OrgAction.ClosePoll("p1", emptyList()))
         msg(f.sim, f, m, mPseudo, OrgAction.Vote("p1", listOf(1)))   // tras el cierre: no cuenta
         val v = view(f)!!
-        assertNull(v.voteKeys[m.public.b64()], "Una clave de voto ajena no se puede registrar")
         val p = v.polls.single()
         assertTrue(p.finalized)
         assertFalse(m.public.b64() in p.counted!!, "El voto excluido no figura en el recuento: el votante lo detecta")
@@ -462,5 +458,115 @@ class SecurityTest {
         val u = StateBuilder.registry(sim.ordered()).users[legacy.signPub]!!
         assertEquals(upgraded.pqPub, u.pqPub)
         assertEquals("veterana", u.display)
+    }
+
+    // ---------------------------------------------------------------- voto secreto por mezcla
+
+    private class Voter(val id: KeyPair, val pseudo: KeyPair, val box: KeyPair, val kem: KeyPair) {
+        val pubs get() = BoxPub(box.public, kem.public)
+        val keys get() = BoxKeys(box, kem.private, kem.public)
+    }
+
+    /** Organización con la fundadora y [n] miembros más, todos con derecho a voto. */
+    private fun withVoters(n: Int): Pair<Founding, List<Voter>> {
+        val f = found()
+        val founder = Voter(f.founder, f.founderPseudo, f.founderBox, f.founderKem)
+        val others = List(n) {
+            val v = Voter(Crypto.ed25519KeyPair(), Crypto.ed25519KeyPair(), Crypto.x25519KeyPair(), Crypto.mlkemKeyPair())
+            allowAdd(f, v.id)
+            msg(f.sim, f, f.founder, f.founderPseudo, OrgAction.AddMember(v.id.public.b64(), v.box.public.b64(), "miembro", v.kem.public.b64()))
+            v
+        }
+        return f to (listOf(founder) + others)
+    }
+
+    private fun onion(hash: String, mixers: List<Voter>): String {
+        var payload = hash.utf8()
+        for (m in mixers.reversed()) payload = SealedBox.seal(m.pubs, payload)
+        return payload.b64()
+    }
+
+    /** Lo que haría la app de un mezclador honesto. */
+    private fun mixStep(f: Founding, mixer: Voter, step: Int, last: Boolean, time: Long): List<String> {
+        val p = view(f)!!.polls.single()
+        val input = if (step == 1) p.registrations.values.toList() else p.mixOutputs[step - 1]!!
+        val out = input.map { SealedBox.open(mixer.keys, it.unb64())!!.let { b -> if (last) b.decodeToString() else b.b64() } }.shuffled()
+        msg(f.sim, f, mixer.id, mixer.pseudo, OrgAction.MixPart("p", step, 0, 1, out), time = time)
+        return out
+    }
+
+    private fun ballot(f: Founding, vk: KeyPair, choices: List<Int>, signer: KeyPair = vk) {
+        val sig = Crypto.mldsaSign(signer.private, SecretBallot.message(f.orgId, "p", choices)).b64()
+        val b = encodeJson(SecretBallot.serializer(), SecretBallot("p", choices, vk.public.b64(), sig))
+        val ct = SecretBox.seal(f.key0.unb64(), b.utf8(), f.orgId.utf8())
+        f.sim.add(Crypto.ed25519KeyPair(), TxKind.BALLOT, encodeJson(OrgMsg.serializer(), OrgMsg(f.orgId, 0, ct.b64())))
+    }
+
+    @Test
+    fun secretVoteByMixnetIsAnonymousAndOneBallotPerKey() {
+        val (f, voters) = withVoters(2)
+        val (ana, beto, carla) = voters
+        val now = nowMillis()
+        val regUntil = now + 1_000
+        msg(f.sim, f, ana.id, ana.pseudo, OrgAction.CreatePoll("p", "¿Sí?", "", listOf("Sí", "No"), 1, true, now + 3_600_000, 0,
+            mixers = listOf(beto.id.public.b64(), carla.id.public.b64()), registerUntil = regUntil))
+        assertEquals(3, view(f)!!.polls.single().census.size)
+        val mixers = listOf(beto, carla)
+        val voteKeys = voters.map { Crypto.mldsaKeyPair() }
+        voters.forEachIndexed { i, v ->
+            msg(f.sim, f, v.id, v.pseudo, OrgAction.VoteRegister("p", onion(SecretBallot.keyHashOf(voteKeys[i].public.b64()), mixers)))
+        }
+        // Alguien de fuera del censo no puede inscribirse; tampoco fuera de plazo.
+        val outsider = Crypto.ed25519KeyPair()
+        msg(f.sim, f, outsider, Crypto.ed25519KeyPair(), OrgAction.VoteRegister("p", "x"))
+        assertEquals(3, view(f)!!.polls.single().registrations.size)
+
+        // Un mezclador que no le toca no puede publicar; el primero sí, después del plazo.
+        msg(f.sim, f, carla.id, carla.pseudo, OrgAction.MixPart("p", 1, 0, 1, listOf("x")), time = regUntil + 1)
+        assertTrue(view(f)!!.polls.single().mixOutputs.isEmpty())
+        val step1 = mixStep(f, beto, 1, false, regUntil + 2)
+        assertEquals(3, step1.size)
+        // Los sobres del primer paso no coinciden con ninguno de entrada: no se pueden seguir desde fuera.
+        assertTrue(step1.none { it in view(f)!!.polls.single().registrations.values })
+        mixStep(f, carla, 2, true, regUntil + 3)
+        val p = view(f)!!.polls.single()
+        assertEquals(voteKeys.map { SecretBallot.keyHashOf(it.public.b64()) }.toSet(), p.finalKeys)
+        assertEquals(0, p.mixLost)
+
+        ballot(f, voteKeys[0], listOf(0))
+        ballot(f, voteKeys[0], listOf(1))                    // segunda papeleta con la misma clave: no cuenta
+        ballot(f, voteKeys[1], listOf(1))
+        ballot(f, Crypto.mldsaKeyPair(), listOf(1))           // clave que no está en la lista
+        ballot(f, voteKeys[2], listOf(1), signer = voteKeys[1]) // firma que no corresponde a la clave
+        val done = view(f)!!.polls.single()
+        assertEquals(2, done.ballots.size)
+        assertEquals(listOf(1, 1), done.tallies)
+        assertTrue(done.votes.isEmpty(), "Las papeletas no llevan identidad")
+    }
+
+    @Test
+    fun mixerCannotStuffKeysAndDroppedVoterCanComplain() {
+        val (f, voters) = withVoters(1)
+        val (ana, beto) = voters
+        val now = nowMillis()
+        val regUntil = now + 1_000
+        msg(f.sim, f, ana.id, ana.pseudo, OrgAction.CreatePoll("p", "¿Sí?", "", listOf("Sí", "No"), 1, true, now + 3_600_000, 0,
+            mixers = listOf(beto.id.public.b64()), registerUntil = regUntil))
+        val keys = voters.map { Crypto.mldsaKeyPair() }
+        voters.forEachIndexed { i, v ->
+            msg(f.sim, f, v.id, v.pseudo, OrgAction.VoteRegister("p", onion(SecretBallot.keyHashOf(keys[i].public.b64()), listOf(beto))))
+        }
+        // El mezclador intenta meter 3 claves con solo 2 inscripciones: no vale.
+        val extra = List(3) { SecretBallot.keyHashOf(Crypto.mldsaKeyPair().public.b64()) }
+        msg(f.sim, f, beto.id, beto.pseudo, OrgAction.MixPart("p", 1, 0, 1, extra), time = regUntil + 1)
+        assertNull(view(f)!!.polls.single().finalKeys)
+        // Cambia la clave de Ana por una suya: el número cuadra, pero Ana ve que falta la suya y lo denuncia.
+        val stolen = Crypto.mldsaKeyPair()
+        msg(f.sim, f, beto.id, beto.pseudo, OrgAction.MixPart("p", 1, 0, 1,
+            listOf(SecretBallot.keyHashOf(keys[1].public.b64()), SecretBallot.keyHashOf(stolen.public.b64()))), time = regUntil + 2)
+        val p = view(f)!!.polls.single()
+        assertFalse(SecretBallot.keyHashOf(keys[0].public.b64()) in p.finalKeys!!)
+        msg(f.sim, f, ana.id, ana.pseudo, OrgAction.KeyMissing("p"))
+        assertEquals(setOf(ana.id.public.b64()), view(f)!!.polls.single().complaints)
     }
 }

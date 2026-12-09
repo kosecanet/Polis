@@ -41,26 +41,6 @@ class FeaturesTest {
     }
 
     @Test
-    fun ringSignatureIsAnonymousAndLinkable() {
-        val keys = List(5) { Ring.keyPair() }
-        val ring = keys.map { it.public }
-        val ctx = "poll-1".utf8()
-        val sig = Ring.sign("si".utf8(), ring, 2, keys[2].private, ctx)
-        assertTrue(Ring.verify("si".utf8(), ring, sig, ctx))
-        assertFalse(Ring.verify("no".utf8(), ring, sig, ctx))
-        assertFalse(Ring.verify("si".utf8(), ring.reversed(), sig, ctx))
-        // Mismo votante, misma votación -> misma imagen de clave (no puede votar dos veces).
-        val again = Ring.sign("no".utf8(), ring, 2, keys[2].private, ctx)
-        assertEquals(sig.keyImage, again.keyImage)
-        assertEquals(sig.keyImage, Ring.keyImage(keys[2].private, ring, ctx))
-        // Otro votante u otra votación -> imagen distinta.
-        assertNotEquals(sig.keyImage, Ring.sign("si".utf8(), ring, 3, keys[3].private, ctx).keyImage)
-        assertNotEquals(sig.keyImage, Ring.sign("si".utf8(), ring, 2, keys[2].private, "poll-2".utf8()).keyImage)
-        // Una clave fuera del anillo no puede firmar.
-        assertTrue(runCatching { Ring.sign("si".utf8(), ring, 0, Ring.keyPair().private, ctx) }.isFailure)
-    }
-
-    @Test
     fun invoiceParserSpanishTicket() {
         val text = """
             SUPERMERCADOS LA PLAZA S.L.

@@ -415,11 +415,12 @@ class PolisNode(
         kp
     }
 
-    private suspend fun voteKey(orgId: String): KeyPair = mutex.withLock {
+    /** Clave de voto ML-DSA de un solo uso para una votación secreta (se crea al inscribirse). */
+    private suspend fun pollKey(pollId: String): KeyPair = mutex.withLock {
         val id = requireIdentity()
-        id.voteKeys[orgId]?.let { return@withLock KeyPair(it.first.unb64(), it.second.unb64()) }
-        val kp = Ring.keyPair()
-        identity = id.copy(voteKeys = id.voteKeys + (orgId to (kp.private.b64() to kp.public.b64())))
+        id.pollKeys[pollId]?.let { return@withLock KeyPair(it.first.unb64(), it.second.unb64()) }
+        val kp = Crypto.mldsaKeyPair()
+        identity = id.copy(pollKeys = id.pollKeys + (pollId to (kp.private.b64() to kp.public.b64())))
         saveIdentity()
         kp
     }
@@ -658,17 +659,36 @@ class PolisNode(
     suspend fun createPoll(
         orgId: String, title: String, description: String, options: List<String>,
         maxChoices: Int, secret: Boolean, closesAt: Long, minRank: Int,
+        registerUntil: Long = 0, mixers: List<String> = emptyList(),
     ) {
         val org = orgOrFail(orgId)
         val opts = options.map { it.trim() }.filter { it.isNotEmpty() }
         require(title.isNotBlank()) { "La votación necesita un título" }
         require(opts.size in 2..20) { "Pon entre 2 y 20 opciones" }
         require(closesAt > nowMillis()) { "La fecha de cierre debe ser futura" }
-        val eligible = if (secret) org.voteCensus(minRank).mapNotNull { org.voteKeys[it] }.distinct() else emptyList()
-        if (secret) require(eligible.isNotEmpty()) { "Ningún miembro con derecho a voto tiene aún su clave de voto registrada" }
+        var chosen = mixers
+        if (secret) {
+            require(org.voteCensus(minRank).isNotEmpty()) { "Nadie tiene derecho a voto con ese cargo mínimo" }
+            require(registerUntil > nowMillis() && registerUntil < closesAt) { "La inscripción debe terminar antes del cierre" }
+            if (chosen.isEmpty()) chosen = suggestMixers(org)
+            require(chosen.size in 1..SecretBallot.MAX_MIXERS && chosen.all { org.isMember(it) }) { "Elige entre 1 y ${SecretBallot.MAX_MIXERS} mezcladores de la organización" }
+        }
         sendAction(orgId, OrgAction.CreatePoll(Crypto.randomBytes(12).hex(), title.trim(), description.trim(), opts,
-            maxChoices.coerceIn(1, opts.size), secret, closesAt, minRank, eligible))
+            maxChoices.coerceIn(1, opts.size), secret, closesAt, minRank, if (secret) chosen.distinct() else emptyList(),
+            if (secret) registerUntil else 0))
+        // Inscribirme ya (no esperar a la próxima ronda de mantenimiento).
+        if (secret) scope.launch { maintain() }
     }
+
+    /** Hasta 3 mezcladores al azar entre los miembros (mejor si no es quien convoca). */
+    fun suggestMixers(org: OrgView): List<String> {
+        val me = identity?.signPub
+        val others = org.members.keys.filter { it != me }.shuffled()
+        return (others + listOfNotNull(me)).take(3)
+    }
+
+    /** Resumen de mi clave de voto en una votación secreta (null si no me he inscrito). */
+    fun myKeyHash(poll: PollView): String? = identity?.pollKeys?.get(poll.id)?.second?.let { SecretBallot.keyHashOf(it) }
 
     suspend fun vote(orgId: String, pollId: String, choices: List<Int>) {
         val org = orgOrFail(orgId)
@@ -679,31 +699,24 @@ class PolisNode(
             sendAction(orgId, OrgAction.Vote(pollId, choices.sorted()))
             return
         }
-        val vk = voteKey(orgId)
-        val index = poll.eligible.indexOf(vk.public.b64())
-        require(index >= 0) { "No figurabas en el censo cuando se convocó esta votación" }
-        val ring = poll.eligible.map { it.unb64() }
-        val ctx = SecretBallot.context(orgId, pollId)
-        require(Ring.keyImage(vk.private, ring, ctx) !in poll.keyImages) { "Ya has votado en esta votación" }
+        val finalKeys = poll.finalKeys ?: error("La votación aún no ha empezado: falta terminar la mezcla de claves")
+        val key = identity?.pollKeys?.get(pollId) ?: error("No te inscribiste a tiempo en esta votación")
+        val hash = SecretBallot.keyHashOf(key.second)
+        require(hash in finalKeys) { "Tu clave de voto no está en la lista final: denúncialo" }
+        require(hash !in poll.ballots) { "Ya has votado en esta votación" }
         val sorted = choices.sorted()
-        val sig = withContext(Dispatchers.Default) { Ring.sign(SecretBallot.message(orgId, pollId, sorted), ring, index, vk.private, ctx) }
-        val ballot = encodeJson(SecretBallot.serializer(), SecretBallot(pollId, sorted, sig))
-        val (epoch, key) = currentKey(org)
-        val ct = SecretBox.seal(key, ballot.utf8(), orgId.utf8())
+        val sig = withContext(Dispatchers.Default) { Crypto.mldsaSign(key.first.unb64(), SecretBallot.message(orgId, pollId, sorted)) }
+        val ballot = encodeJson(SecretBallot.serializer(), SecretBallot(pollId, sorted, key.second, sig.b64()))
+        val (epoch, k) = currentKey(org)
+        val ct = SecretBox.seal(k, ballot.utf8(), orgId.utf8())
         // Autor de un solo uso: la papeleta no se puede vincular con nadie.
         publish(Crypto.ed25519KeyPair(), TxKind.BALLOT, encodeJson(OrgMsg.serializer(), OrgMsg(orgId, epoch, ct.b64())))
     }
 
-    private fun myKeyImage(orgId: String, poll: PollView): String? {
-        val vk = identity?.voteKeys?.get(orgId) ?: return null
-        if (vk.second !in poll.eligible) return null
-        return Ring.keyImage(vk.first.unb64(), poll.eligible.map { it.unb64() }, SecretBallot.context(orgId, poll.id))
-    }
-
-    /** ¿He votado ya? En voto secreto se comprueba con mi imagen de clave, que solo yo puedo calcular. */
+    /** ¿He votado ya? En voto secreto se comprueba con mi clave de voto, que solo yo conozco. */
     fun hasVoted(orgId: String, poll: PollView): Boolean {
         val me = identity ?: return false
-        return if (!poll.secret) me.signPub in poll.votes else myKeyImage(orgId, poll)?.let { it in poll.keyImages } == true
+        return if (!poll.secret) me.signPub in poll.votes else myKeyHash(poll)?.let { it in poll.ballots } == true
     }
 
     /**
@@ -714,21 +727,85 @@ class PolisNode(
         val counted = poll.counted ?: return null
         val me = identity ?: return null
         if (!hasVoted(orgId, poll)) return null
-        return if (!poll.secret) me.signPub in counted else myKeyImage(orgId, poll) in counted
+        return if (!poll.secret) me.signPub in counted else myKeyHash(poll) in counted
     }
 
     fun canVoteIn(orgId: String, poll: PollView): Boolean {
         val me = identity ?: return false
         val org = state.value.orgs[orgId] ?: return false
-        if (!org.can(me.signPub, Perm.VOTE) || org.rankOf(me.signPub) < poll.minRank) return false
-        return !poll.secret || me.voteKeys[orgId]?.second in poll.eligible
+        if (!poll.secret) return org.can(me.signPub, Perm.VOTE) && org.rankOf(me.signPub) >= poll.minRank
+        val keys = poll.finalKeys ?: return false
+        return me.signPub in poll.census && myKeyHash(poll) in keys
     }
+
+    /** Mi clave no está en la lista final: lo denuncio (queda a la vista de toda la organización). */
+    suspend fun reportMissingKey(orgId: String, pollId: String) = sendAction(orgId, OrgAction.KeyMissing(pollId))
 
     /** Cierra fijando el recuento con todas las papeletas válidas conocidas. */
     suspend fun closePoll(orgId: String, pollId: String) {
         val poll = orgOrFail(orgId).polls.firstOrNull { it.id == pollId } ?: error("Votación no encontrada")
         val counted = if (poll.secret) poll.ballots.keys.toList() else poll.votes.keys.toList()
         sendAction(orgId, OrgAction.ClosePoll(pollId, counted))
+    }
+
+    /** Inscripción automática y, si me toca, mi paso de mezcla. */
+    private suspend fun maintainSecretPolls(org: OrgView, my: String, now: Long) {
+        for (p in org.polls) {
+            if (!p.secret || p.closedManually || now > p.closesAt) continue
+            // Inscribirme mientras dura el plazo (una vez; la app guarda la clave de voto).
+            if (my in p.census && my !in p.registrations && now < p.registerUntil && attempt("reg:${p.id}")) {
+                runCatching { registerForPoll(org, p) }.onFailure { log("no se pudo inscribir en la votación: ${it.message}") }
+            }
+            // Mezclar si es mi turno.
+            val step = p.pendingMixStep ?: continue
+            if (now > p.registerUntil && p.mixers.getOrNull(step - 1) == my && attempt("mix:${p.id}:$step")) {
+                runCatching { mix(org, p, step) }.onFailure { log("error al mezclar: ${it.message}") }
+            }
+        }
+    }
+
+    private suspend fun registerForPoll(org: OrgView, p: PollView) {
+        val pubs = p.mixers.map { m -> org.members[m]?.boxPubs ?: error("un mezclador ya no es miembro") }
+        val key = pollKey(p.id)
+        var payload = SecretBallot.keyHashOf(key.public.b64()).utf8()
+        // Sobres por capas: el de fuera es para el primer mezclador.
+        for (pub in pubs.reversed()) payload = SealedBox.seal(pub, payload)
+        sendAction(org.orgId, OrgAction.VoteRegister(p.id, payload.b64()))
+    }
+
+    private suspend fun mix(org: OrgView, p: PollView, step: Int) {
+        val me = requireIdentity()
+        val input = if (step == 1) p.registrations.values.toList() else p.mixOutputs[step - 1].orEmpty()
+        val last = step == p.mixers.size
+        val out = withContext(Dispatchers.Default) {
+            input.mapNotNull { item ->
+                val opened = runCatching { SealedBox.open(me.boxKeys, item.unb64()) }.getOrNull() ?: return@mapNotNull null
+                if (last) opened.decodeToString().takeIf { it.length == 64 } else opened.b64()
+            }.distinct().let { secureShuffle(it) }
+        }
+        // En partes que quepan en una transacción.
+        val parts = ArrayList<List<String>>()
+        var cur = ArrayList<String>()
+        var size = 0
+        for (item in out) {
+            if (cur.isNotEmpty() && size + item.length > 30_000) { parts += cur; cur = ArrayList(); size = 0 }
+            cur += item; size += item.length + 3
+        }
+        parts += cur
+        parts.forEachIndexed { i, items -> sendAction(org.orgId, OrgAction.MixPart(p.id, step, i, parts.size, items)) }
+        log("mezcla de «${p.title.take(30)}»: paso $step de ${p.mixers.size}, ${out.size} claves")
+    }
+
+    /** Barajado de Fisher-Yates con números aleatorios criptográficos. */
+    private fun <T> secureShuffle(list: List<T>): List<T> {
+        val a = list.toMutableList()
+        for (i in a.indices.reversed()) {
+            if (i == 0) break
+            val r = Crypto.randomBytes(4).fold(0L) { acc, b -> (acc shl 8) or (b.toLong() and 0xff) }
+            val j = (r % (i + 1)).toInt()
+            val t = a[i]; a[i] = a[j]; a[j] = t
+        }
+        return a
     }
 
     // ------------------------------------------------------------------ contabilidad
@@ -1171,9 +1248,7 @@ class PolisNode(
             for (org in state.value.orgs.values) {
                 if (!org.isMember(my)) continue
                 runCatching {
-                    if (org.voteKeys[my] == null && attempt("vk:${org.orgId}")) {
-                        sendAction(org.orgId, OrgAction.VoteKey(voteKey(org.orgId).public.b64()))
-                    }
+                    maintainSecretPolls(org, my, now)
                     for (p in org.polls) {
                         if (p.closedManually || now <= p.closesAt) continue
                         val creatorGone = !org.isMember(p.creator) || now > p.closesAt + CLOSE_GRACE_MS

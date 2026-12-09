@@ -105,20 +105,37 @@ data class PollView(
     val creatorHandle: String,
     val time: Long,
     val closedManually: Boolean,
-    /** Voto secreto: claves de voto con derecho. */
-    val eligible: List<String>,
     /** Voto nominal: identidad -> opciones elegidas. */
     val votes: Map<String, List<Int>>,
-    /** Voto secreto: imagen de clave -> opciones (anónimo). */
+    /** Voto secreto: resumen de la clave de voto -> opciones (anónimo). */
     val ballots: Map<String, List<Int>>,
     val tallies: List<Int>,
     /** Papeletas fijadas en el cierre (null si aún no se ha cerrado con recuento). */
     val counted: Set<String>? = null,
+    // ---- voto secreto por mezcla ----
+    /** Personas con derecho a voto, fijadas al convocar. */
+    val census: Set<String> = emptySet(),
+    val mixers: List<String> = emptyList(),
+    val registerUntil: Long = 0,
+    /** Inscripciones: identidad -> sobre por capas (b64). Se sabe quién se inscribe, no qué clave tiene. */
+    val registrations: Map<String, String> = emptyMap(),
+    /** Resultado de cada paso de mezcla completo (1..n). El último son los resúmenes de las claves de voto. */
+    val mixOutputs: Map<Int, List<String>> = emptyMap(),
+    /** Quienes denuncian que su clave no está en la lista final. */
+    val complaints: Set<String> = emptySet(),
 ) {
     fun isOpen(now: Long) = !closedManually && now <= closesAt
-    val keyImages: Set<String> get() = ballots.keys
     val turnout: Int get() = counted?.size ?: if (secret) ballots.size else votes.size
     val finalized: Boolean get() = counted != null
+
+    /** Lista final de claves de voto (null mientras no ha terminado la mezcla). */
+    val finalKeys: Set<String>? get() = if (secret && mixers.isNotEmpty()) mixOutputs[mixers.size]?.toSet() else null
+
+    /** Siguiente paso de mezcla pendiente (1..n), o null si ya ha terminado. */
+    val pendingMixStep: Int? get() = if (!secret || finalKeys != null) null else (1..mixers.size).first { it !in mixOutputs }
+
+    /** Se perdieron claves por el camino: lo que entró en la mezcla no coincide con lo que salió. */
+    val mixLost: Int get() = finalKeys?.let { (registrations.size - it.size).coerceAtLeast(0) } ?: 0
 }
 
 data class LedgerEntryView(
@@ -148,8 +165,6 @@ data class OrgView(
     val logo: FileRef? = null,
     val polls: List<PollView> = emptyList(),
     val ledger: List<LedgerEntryView> = emptyList(),
-    /** identidad -> clave pública de voto. */
-    val voteKeys: Map<String, String> = emptyMap(),
     /** epoch de finanzas -> miembros que han recibido esa clave. */
     val financeAccess: Map<Int, Set<String>> = emptyMap(),
     /** Claves comprobadas contra sus compromisos (las únicas que se usan para cifrar). */
@@ -396,7 +411,8 @@ object StateBuilder {
         val joins = LinkedHashMap<String, JoinView>()
         val polls = LinkedHashMap<String, PollView>()
         val ledger = LinkedHashMap<String, LedgerEntryView>()
-        val voteKeys = LinkedHashMap<String, String>()
+        /** pollId -> paso -> partes recibidas de ese paso. */
+        val mixParts = HashMap<String, HashMap<Int, Array<List<String>?>>>()
         val financeAccess = HashMap<Int, MutableSet<String>>()
         val orgCommits = commits.org.mapValues { it.value.toMutableSet() }.toMutableMap()
         val finCommits = commits.finance.mapValues { it.value.toMutableSet() }.toMutableMap()
@@ -410,7 +426,7 @@ object StateBuilder {
         fun view() = OrgView(
             orgId, summary.display, summary.orgBoxPub, description, founder, roles, members,
             debates.values.toList(), joins.values.toList(), validKeys.keys.maxOrNull() ?: 0,
-            color, logo, polls.values.toList(), ledger.values.toList(), voteKeys,
+            color, logo, polls.values.toList(), ledger.values.toList(),
             financeAccess.mapValues { it.value.toSet() }, validKeys, validFinance, validBoxPriv, validKemPriv, summary.orgKemPub, wanted,
             access = access, awaitingKeys = awaiting.toSet(),
         )
@@ -461,11 +477,15 @@ object StateBuilder {
                     val ballot = decodeOrNull(SecretBallot.serializer(), plain.decodeToString()) ?: continue
                     val poll = polls[ballot.pollId] ?: continue
                     if (!poll.secret || poll.closedManually || tx.time > poll.closesAt) continue
-                    if (!validChoices(ballot.choices, poll) || ballot.ring.keyImage in poll.ballots) continue
-                    val ring = poll.eligible.map { it.unb64() }
-                    val ok = Ring.verify(SecretBallot.message(orgId, poll.id, ballot.choices), ring, ballot.ring, SecretBallot.context(orgId, poll.id))
+                    val finalKeys = poll.finalKeys ?: continue
+                    val keyHash = ballot.keyHash
+                    // Solo claves de la lista final, una papeleta por clave, con firma ML-DSA de esa clave.
+                    if (keyHash !in finalKeys || keyHash in poll.ballots || !validChoices(ballot.choices, poll)) continue
+                    val ok = runCatching {
+                        Crypto.mldsaVerify(ballot.votePub.unb64(), SecretBallot.message(orgId, poll.id, ballot.choices), ballot.sig.unb64())
+                    }.getOrDefault(false)
                     if (!ok) continue
-                    polls[poll.id] = poll.copy(ballots = poll.ballots + (ballot.ring.keyImage to ballot.choices))
+                    polls[poll.id] = poll.copy(ballots = poll.ballots + (keyHash to ballot.choices))
                 }
 
                 TxKind.MSG -> {
@@ -536,7 +556,6 @@ object StateBuilder {
                                 (cur.can(actor, Perm.MANAGE_MEMBERS) && cur.rankOf(target.identity) < myRank)
                             if (!allowed) continue
                             members.remove(action.member)
-                            voteKeys.remove(action.member)
                             awaiting.remove(action.member)
                             if (actor != target.identity) expelled += target.identity
                         }
@@ -586,29 +605,60 @@ object StateBuilder {
                             logo = l
                             l?.let { wanted += it.chunks }
                         }
-                        is OrgAction.VoteKey -> {
-                            val k = runCatching { action.key.unb64() }.getOrNull() ?: continue
-                            if (k.size != 33) continue
-                            // Una clave de voto no puede pertenecer a dos personas.
-                            if (voteKeys.any { (who, key) -> key == action.key && who != actor }) continue
-                            voteKeys[actor] = action.key
-                        }
                         is OrgAction.CreatePoll -> {
-                            if (!cur.can(actor, Perm.CREATE_VOTE) || action.pollId in polls) continue
+                            if (!cur.can(actor, Perm.CREATE_VOTE) || action.pollId in polls || action.pollId.length > 64) continue
                             if (action.options.size !in 2..20 || action.maxChoices !in 1..action.options.size) continue
                             if (action.closesAt <= tx.time || action.title.isBlank()) continue
+                            val census = if (action.secret) cur.voteCensus(action.minRank) else emptySet()
                             if (action.secret) {
-                                if (action.eligible.isEmpty() || action.eligible.toSet().size != action.eligible.size) continue
-                                val allowedKeys = cur.voteCensus(action.minRank).mapNotNull { voteKeys[it] }.toSet()
-                                if (!allowedKeys.containsAll(action.eligible)) continue
+                                val m = action.mixers
+                                // Mezcladores: miembros distintos, entre 1 y 5; inscripción antes del cierre.
+                                if (m.size !in 1..SecretBallot.MAX_MIXERS || m.toSet().size != m.size || m.any { it !in members }) continue
+                                if (action.registerUntil <= tx.time || action.registerUntil >= action.closesAt || census.isEmpty()) continue
                             }
                             polls[action.pollId] = PollView(
                                 action.pollId, action.title.take(200), action.description.take(4000),
                                 action.options.map { it.take(200) }, action.maxChoices, action.secret, action.closesAt,
                                 action.minRank, actor, registry.handleOf(actor), tx.time, false,
-                                if (action.secret) action.eligible else emptyList(), emptyMap(), emptyMap(),
-                                List(action.options.size) { 0 },
+                                emptyMap(), emptyMap(), List(action.options.size) { 0 },
+                                census = census, mixers = if (action.secret) action.mixers else emptyList(),
+                                registerUntil = if (action.secret) action.registerUntil else 0,
                             )
+                        }
+                        is OrgAction.VoteRegister -> {
+                            val poll = polls[action.pollId] ?: continue
+                            if (!poll.secret || actor !in poll.census || tx.time > poll.registerUntil || poll.mixOutputs.isNotEmpty()) continue
+                            if (action.onion.length > 16_000) continue
+                            // Se puede rehacer la inscripción mientras dura el plazo: vale la última.
+                            polls[poll.id] = poll.copy(registrations = poll.registrations + (actor to action.onion))
+                        }
+                        is OrgAction.MixPart -> {
+                            val poll = polls[action.pollId] ?: continue
+                            if (!poll.secret || action.step !in 1..poll.mixers.size || poll.mixers[action.step - 1] != actor) continue
+                            // Cada paso, después del anterior y tras cerrar la inscripción; no se puede rehacer.
+                            if (tx.time <= poll.registerUntil || action.step in poll.mixOutputs || poll.pendingMixStep != action.step) continue
+                            if (action.parts !in 1..2000 || action.part !in 0 until action.parts) continue
+                            val last = action.step == poll.mixers.size
+                            if (last && action.items.any { it.length != 64 || it.any { c -> c !in "0123456789abcdef" } }) continue
+                            val byStep = mixParts.getOrPut(poll.id) { HashMap() }
+                            val arr = byStep.getOrPut(action.step) { arrayOfNulls(action.parts) }
+                            if (arr.size != action.parts || arr[action.part] != null) continue
+                            arr[action.part] = action.items
+                            if (arr.all { it != null }) {
+                                val out = arr.flatMap { it!! }
+                                val limit = poll.registrations.size
+                                // Un mezclador no puede añadir claves: como mucho tantas como inscripciones, sin repetir.
+                                if (out.size <= limit && out.toSet().size == out.size) {
+                                    polls[poll.id] = poll.copy(mixOutputs = poll.mixOutputs + (action.step to out))
+                                } else {
+                                    byStep.remove(action.step)
+                                }
+                            }
+                        }
+                        is OrgAction.KeyMissing -> {
+                            val poll = polls[action.pollId] ?: continue
+                            if (!poll.secret || poll.finalKeys == null || actor !in poll.registrations) continue
+                            polls[poll.id] = poll.copy(complaints = poll.complaints + actor)
                         }
                         is OrgAction.Vote -> {
                             val poll = polls[action.pollId] ?: continue

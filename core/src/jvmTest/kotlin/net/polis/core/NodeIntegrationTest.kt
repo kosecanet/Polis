@@ -123,13 +123,17 @@ class NodeIntegrationTest {
             assertEquals(0, c.state.value.conversations.single().unread)
 
             // ---------- Votaciones ----------
-            waitFor("A conoce la clave de voto de B") { a.state.value.orgs[orgId]!!.voteKeys.containsKey(bId) }
             val aId = a.state.value.me!!
             val closes = nowMillis() + 3_600_000
-            a.createPoll(orgId, "¿Aprobamos el presupuesto?", "", listOf("Sí", "No", "Abstención"), 1, secret = true, closesAt = closes, minRank = 0)
+            // Voto secreto por mezcla: A y B se inscriben solos; mezclan B y luego A.
+            a.createPoll(orgId, "¿Aprobamos el presupuesto?", "", listOf("Sí", "No", "Abstención"), 1, secret = true, closesAt = closes,
+                minRank = 0, registerUntil = nowMillis() + 15_000, mixers = listOf(bId, aId))
             waitFor("B ve la votación secreta") { b.state.value.orgs[orgId]!!.polls.any { it.secret } }
+            assertEquals(2, b.state.value.orgs[orgId]!!.polls.single { it.secret }.census.size)
+            waitFor("los dos inscritos") { a.state.value.orgs[orgId]!!.polls.single { it.secret }.registrations.size == 2 }
+            waitFor("mezcla terminada en B") { b.state.value.orgs[orgId]!!.polls.single { it.secret }.finalKeys?.size == 2 }
+            waitFor("mezcla terminada en A") { a.state.value.orgs[orgId]!!.polls.single { it.secret }.finalKeys?.size == 2 }
             val secretPoll = b.state.value.orgs[orgId]!!.polls.single { it.secret }
-            assertEquals(2, secretPoll.eligible.size)
             assertTrue(b.canVoteIn(orgId, secretPoll))
             b.vote(orgId, secretPoll.id, listOf(0))
             a.vote(orgId, secretPoll.id, listOf(1))

@@ -46,18 +46,3 @@ expect object Crypto {
 
 class KemResult(val ciphertext: ByteArray, val secret: ByteArray)
 
-@kotlinx.serialization.Serializable
-data class RingSignature(val c0: String, val s: List<String>, val keyImage: String)
-
-/**
- * Firma de anillo enlazable (LSAG, Liu-Wei-Wong) sobre P-256.
- * Demuestra que el firmante es uno de los miembros del anillo sin revelar cuál, y
- * la "imagen de clave" (keyImage) es la misma si firma dos veces en el mismo contexto:
- * así se impide votar dos veces sin saber quién ha votado.
- */
-expect object Ring {
-    fun keyPair(): KeyPair
-    fun keyImage(privateKey: ByteArray, ring: List<ByteArray>, context: ByteArray): String
-    fun sign(message: ByteArray, ring: List<ByteArray>, index: Int, privateKey: ByteArray, context: ByteArray): RingSignature
-    fun verify(message: ByteArray, ring: List<ByteArray>, sig: RingSignature, context: ByteArray): Boolean
-}
