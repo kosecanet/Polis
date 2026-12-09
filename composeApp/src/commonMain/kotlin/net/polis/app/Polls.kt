@@ -32,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -53,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import net.polis.core.OrgView
 import net.polis.core.Perm
 import net.polis.core.PollView
+import net.polis.core.SecretBallot
 import net.polis.core.nowMillis
 
 @Composable
@@ -82,7 +84,12 @@ private fun PollCard(ui: Ui, org: OrgView, p: PollView, onClick: () -> Unit) {
             Text(
                 listOf(
                     if (p.secret) "Voto secreto" else "Voto nominal",
-                    if (open) "cierra ${ui.platform.formatTime(p.closesAt)}" else "cerrada",
+                    when {
+                        !open -> "cerrada"
+                        p.secret && p.finalKeys == null && nowMillis() < p.registerUntil -> "inscripción hasta ${ui.platform.formatTime(p.registerUntil)}"
+                        p.secret && p.finalKeys == null -> "mezclando claves"
+                        else -> "cierra ${ui.platform.formatTime(p.closesAt)}"
+                    },
                     "${p.turnout} votos",
                 ).joinToString(" · "),
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -92,6 +99,8 @@ private fun PollCard(ui: Ui, org: OrgView, p: PollView, onClick: () -> Unit) {
         }
     }
 }
+
+private val REGISTRATION = listOf("10 min" to 600_000L, "1 hora" to 3_600_000L, "6 horas" to 6 * 3_600_000L, "1 día" to 86_400_000L)
 
 private val DURATIONS = listOf("1 hora" to 3_600_000L, "1 día" to 86_400_000L, "3 días" to 3 * 86_400_000L, "1 semana" to 7 * 86_400_000L, "2 semanas" to 14 * 86_400_000L)
 
@@ -105,9 +114,9 @@ private fun CreatePollDialog(ui: Ui, org: OrgView, onDismiss: () -> Unit) {
     var maxChoices by remember { mutableStateOf(1) }
     var duration by remember { mutableStateOf(DURATIONS[1].second) }
     var minRank by remember { mutableStateOf(0) }
-    val census = org.voteCensus(minRank)
-    val withKeys = census.count { it in org.voteKeys }
-    val withRight = census.size
+    var registration by remember { mutableStateOf(REGISTRATION[1].second) }
+    val mixers = remember { mutableStateListOf<String>().apply { addAll(ui.node.suggestMixers(org)) } }
+    val withRight = org.voteCensus(minRank).size
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Nueva votación") },
@@ -128,7 +137,7 @@ private fun CreatePollDialog(ui: Ui, org: OrgView, onDismiss: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(if (secret) "Voto secreto" else "Voto nominal", style = MaterialTheme.typography.titleSmall)
-                        Hint(if (secret) "Nadie, ni la administración, sabrá qué ha votado cada persona. El recuento es verificable."
+                        Hint(if (secret) "Nadie, ni la administración, sabrá qué ha votado cada persona. Resiste a ordenadores cuánticos y el recuento es verificable."
                         else "Se verá qué ha votado cada miembro. Se puede cambiar el voto hasta el cierre.")
                     }
                     Switch(secret, { secret = it })
@@ -137,7 +146,25 @@ private fun CreatePollDialog(ui: Ui, org: OrgView, onDismiss: () -> Unit) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     (1..maxOf(2, options.size)).forEach { n -> FilterChip(maxChoices == n, { maxChoices = n }, label = { Text("$n") }) }
                 }
-                Text("Duración", style = MaterialTheme.typography.labelLarge)
+                if (secret) {
+                    Text("Inscripción", style = MaterialTheme.typography.labelLarge)
+                    Hint("Primero hay un plazo en el que las apps del censo se inscriben solas (basta con abrir Polis). Después se mezclan las claves y empieza la votación.")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        REGISTRATION.forEach { (label, ms) -> FilterChip(registration == ms, { registration = ms }, label = { Text(label) }) }
+                    }
+                    Text("Mezcladores (${mixers.size})", style = MaterialTheme.typography.labelLarge)
+                    Hint("Barajan las claves de voto para que nadie sepa de quién es cada una. El secreto se mantiene mientras al menos uno no revele cómo barajó: " +
+                        "elige personas de confianza de grupos distintos. Deben abrir Polis al terminar la inscripción.")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        org.members.values.sortedBy { it.handle }.take(60).forEach { m ->
+                            val on = m.identity in mixers
+                            FilterChip(on, {
+                                if (on) mixers.remove(m.identity) else if (mixers.size < SecretBallot.MAX_MIXERS) mixers += m.identity
+                            }, label = { Text("@${m.handle}") })
+                        }
+                    }
+                }
+                Text(if (secret) "Duración de la votación (tras la inscripción)" else "Duración", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     DURATIONS.forEach { (label, ms) -> FilterChip(duration == ms, { duration = ms }, label = { Text(label) }) }
                 }
@@ -146,17 +173,20 @@ private fun CreatePollDialog(ui: Ui, org: OrgView, onDismiss: () -> Unit) {
                 org.roles.values.filter { Perm.VOTE in it.perms }.sortedByDescending { it.rank }.drop(0).forEach { r ->
                     ChoiceRow("Desde ${r.name} hacia arriba", minRank == r.rank && minRank != 0) { minRank = r.rank }
                 }
-                Hint(if (secret) "Censo: $withKeys de $withRight personas con derecho tienen ya su clave de voto." else "Censo: $withRight personas.")
+                Hint("Censo: $withRight personas.")
             }
         },
         confirmButton = {
             TextButton(onClick = {
                 val opts = options.toList()
                 ui.act {
-                    ui.node.createPoll(org.orgId, title, description, opts, maxChoices.coerceAtMost(opts.count { it.isNotBlank() }), secret, nowMillis() + duration, minRank)
+                    val now = nowMillis()
+                    val regUntil = now + registration
+                    ui.node.createPoll(org.orgId, title, description, opts, maxChoices.coerceAtMost(opts.count { it.isNotBlank() }), secret,
+                        if (secret) regUntil + duration else now + duration, minRank, regUntil, mixers.toList())
                     onDismiss()
                 }
-            }, enabled = title.isNotBlank() && options.count { it.isNotBlank() } >= 2 && !ui.busy) { Text("Convocar") }
+            }, enabled = title.isNotBlank() && options.count { it.isNotBlank() } >= 2 && (!secret || mixers.isNotEmpty()) && !ui.busy) { Text("Convocar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
     )
@@ -195,7 +225,7 @@ fun PollScreen(ui: Ui, orgId: String, pollId: String) {
 private fun PollBody(ui: Ui, org: OrgView, p: PollView, modifier: Modifier) {
     val open = p.isOpen(nowMillis())
     val voted = remember(p.turnout, p.votes) { ui.node.hasVoted(org.orgId, p) }
-    val canVote = remember(p.id, org.voteKeys) { ui.node.canVoteIn(org.orgId, p) }
+    val canVote = remember(p.id, p.finalKeys, ui.st.identity) { ui.node.canVoteIn(org.orgId, p) }
     val myNominal = p.votes[ui.me]
     val selected = remember(p.id, myNominal) { mutableStateListOf<Int>().apply { myNominal?.let { addAll(it) } } }
     Column(modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -211,14 +241,7 @@ private fun PollBody(ui: Ui, org: OrgView, p: PollView, modifier: Modifier) {
             },
             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (p.secret) {
-            Hint("Tu papeleta se publica con una firma de anillo: demuestra que estás en el censo (${p.eligible.size} personas) sin revelar quién eres, e impide votar dos veces.")
-            val withRight = org.voteCensus(p.minRank).size
-            if (p.eligible.size < withRight) {
-                Text("El censo de esta votación tiene ${p.eligible.size} de $withRight personas con derecho a voto (el resto aún no tenía clave de voto al convocarla).",
-                    color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
-            }
-        }
+        if (p.secret) SecretPollStatus(ui, org, p)
         HorizontalDivider()
 
         val showVoting = open && canVote && (!voted || !p.secret)
@@ -246,7 +269,12 @@ private fun PollBody(ui: Ui, org: OrgView, p: PollView, modifier: Modifier) {
         } else if (open && voted) {
             Text("Ya has votado ✓", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
         } else if (open && !canVote) {
-            Hint(if (p.secret) "No estás en el censo de esta votación." else "Tu cargo no tiene derecho a voto en esta votación.")
+            Hint(when {
+                !p.secret -> "Tu cargo no tiene derecho a voto en esta votación."
+                ui.me !in p.census -> "No estás en el censo de esta votación."
+                p.finalKeys == null -> "La votación empieza cuando termine la mezcla de claves."
+                else -> "No puedes votar: no te inscribiste a tiempo o tu clave no está en la lista."
+            })
         }
 
         Text(
@@ -276,7 +304,7 @@ private fun PollBody(ui: Ui, org: OrgView, p: PollView, modifier: Modifier) {
                 LinearProgressIndicator(progress = { n.toFloat() / total }, modifier = Modifier.fillMaxWidth().height(8.dp))
             }
         }
-        val census = if (p.secret) p.eligible.size else org.voteCensus(p.minRank).size
+        val census = if (p.secret) p.census.size else org.voteCensus(p.minRank).size
         Text("Participación: ${p.turnout} de $census", style = MaterialTheme.typography.labelMedium)
         if (!p.secret && p.votes.isNotEmpty()) {
             HorizontalDivider()
@@ -286,5 +314,53 @@ private fun PollBody(ui: Ui, org: OrgView, p: PollView, modifier: Modifier) {
                 Text("@$handle: ${cs.joinToString(", ") { p.options.getOrElse(it) { "?" } }}", style = MaterialTheme.typography.bodySmall)
             }
         }
+    }
+}
+
+/** Fases del voto secreto por mezcla y comprobaciones a la vista de todos. */
+@Composable
+private fun SecretPollStatus(ui: Ui, org: OrgView, p: PollView) {
+    val now = nowMillis()
+    fun handle(id: String) = org.members[id]?.handle ?: ui.st.registry.handleOf(id)
+    val myHash = remember(p.id, ui.st.identity) { ui.node.myKeyHash(p) }
+    val finalKeys = p.finalKeys
+    Hint("Voto secreto poscuántico por mezcla. Mezcladores: " + p.mixers.joinToString { "@" + handle(it) } +
+        ". Nadie puede saber qué vota cada persona mientras al menos uno de ellos no revele cómo barajó.")
+    when {
+        now < p.registerUntil && p.mixOutputs.isEmpty() -> {
+            Text("Inscripción abierta hasta ${ui.platform.formatTime(p.registerUntil)} · ${p.registrations.size} de ${p.census.size} inscritas",
+                style = MaterialTheme.typography.titleSmall)
+            when {
+                ui.me in p.registrations -> Text("Estás inscrito ✓ (tu app lo ha hecho sola)", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                ui.me in p.census -> Hint("Inscribiéndote… deja Polis abierto un momento.")
+            }
+        }
+        finalKeys == null -> {
+            val step = p.pendingMixStep ?: 1
+            Text("Mezclando claves: paso $step de ${p.mixers.size} · esperando a @${handle(p.mixers[step - 1])}", style = MaterialTheme.typography.titleSmall)
+            Hint("La votación empieza cuando terminen todos los mezcladores (tienen que abrir Polis).")
+        }
+        else -> {
+            Text("Lista final: ${finalKeys.size} claves de ${p.registrations.size} inscripciones", style = MaterialTheme.typography.labelMedium)
+            if (myHash != null && ui.me in p.registrations) {
+                if (myHash in finalKeys) {
+                    Text("Tu clave de voto está en la lista ✓", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text("¡Tu clave de voto NO está en la lista final! Algún mezclador la ha quitado o cambiado.",
+                        color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                    if (ui.me !in p.complaints) {
+                        OutlinedButton(onClick = { ui.act { ui.node.reportMissingKey(org.orgId, p.id) } }, enabled = !ui.busy) { Text("Denunciarlo a la organización") }
+                    }
+                }
+            }
+        }
+    }
+    if (p.mixLost > 0) {
+        Text("Atención: ${p.mixLost} inscripción(es) no llegaron a la lista final.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    }
+    if (p.complaints.isNotEmpty()) {
+        Text("Impugnada: ${p.complaints.size} persona(s) denuncian que su clave no está en la lista (" +
+            p.complaints.joinToString { "@" + handle(it) } + "). El resultado puede no ser fiable.",
+            color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
     }
 }
