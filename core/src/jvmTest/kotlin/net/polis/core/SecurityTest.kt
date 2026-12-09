@@ -56,6 +56,12 @@ class SecurityTest {
         return f
     }
 
+    /** La persona se registra permitiendo que la añadan (sin solicitud previa no se la puede añadir). */
+    private fun allowAdd(f: Founding, who: KeyPair) {
+        f.sim.add(who, TxKind.USER, encodeJson(RegisterUser.serializer(),
+            RegisterUser("m_${Crypto.randomBytes(4).hex()}", Crypto.x25519KeyPair().public.b64(), Crypto.mlkemKeyPair().public.b64(), allowAdd = true)))
+    }
+
     private fun keysOf(f: Founding) = OrgKeys(f.orgBox.private.b64(), f.orgBox.public.b64(), mapOf(0 to listOf(f.key0)),
         orgKemPriv = f.orgKem.private.b64(), orgKemPub = f.orgKem.public.b64())
 
@@ -145,6 +151,7 @@ class SecurityTest {
         val f = found()
         val m = Crypto.ed25519KeyPair()
         val mPseudo = Crypto.ed25519KeyPair()
+        allowAdd(f, m)
         msg(f.sim, f, f.founder, f.founderPseudo, OrgAction.AddMember(m.public.b64(), Crypto.x25519KeyPair().public.b64(), "editor", Crypto.mlkemKeyPair().public.b64()))
         // Un editor (rango 50) con permiso de definir cargos intenta:
         msg(f.sim, f, m, mPseudo, OrgAction.DefineRole(Role("tesorero", "Tesorero", 40, setOf(Perm.EDIT_ACCOUNTS))))   // dar un permiso que no tiene
@@ -165,6 +172,7 @@ class SecurityTest {
         val f = found()
         val m = Crypto.ed25519KeyPair()
         val mPseudo = Crypto.ed25519KeyPair()
+        allowAdd(f, m)
         msg(f.sim, f, f.founder, f.founderPseudo, OrgAction.AddMember(m.public.b64(), Crypto.x25519KeyPair().public.b64(), "miembro", Crypto.mlkemKeyPair().public.b64()))
         val fk = Ring.keyPair().public.b64()
         msg(f.sim, f, f.founder, f.founderPseudo, OrgAction.VoteKey(fk))
