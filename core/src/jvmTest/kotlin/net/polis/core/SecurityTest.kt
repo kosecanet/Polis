@@ -445,4 +445,22 @@ class SecurityTest {
         // El id incluye la clave ML-DSA: otra clave daría otro id.
         assertNotEquals(orgId, CreateOrg.deriveId(pseudo.public.b64(), box.public.b64(), kem, "s", Crypto.mldsaKeyPair().public.b64()))
     }
+
+    @Test
+    fun legacyIdentityUpgradesToHybridSignatures() {
+        // Identidad de una versión anterior: sin claves ML-DSA y registrada solo con Ed25519.
+        val legacy = Identity.create("veterana").copy(pqPriv = "", pqPub = "")
+        val sim = Sim()
+        val key = KeyPair(legacy.signPriv.unb64(), legacy.signPub.unb64())
+        sim.add(key, TxKind.USER, encodeJson(RegisterUser.serializer(), legacy.registration()))
+        assertEquals("", StateBuilder.registry(sim.ordered()).users[legacy.signPub]!!.pqPub)
+        // Al cargarla, la app genera su par ML-DSA y vuelve a publicar el registro con prueba de posesión.
+        val upgraded = legacy.withPq()
+        assertTrue(upgraded.pqPub.isNotEmpty())
+        assertEquals(legacy.signPub, upgraded.signPub, "La identidad es la misma")
+        sim.add(key, TxKind.USER, encodeJson(RegisterUser.serializer(), upgraded.registration()))
+        val u = StateBuilder.registry(sim.ordered()).users[legacy.signPub]!!
+        assertEquals(upgraded.pqPub, u.pqPub)
+        assertEquals("veterana", u.display)
+    }
 }

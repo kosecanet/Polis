@@ -13,6 +13,8 @@ Versión de pruebas de Polis, firmada con la clave definitiva del proyecto.
 
 La pestaña *Red* muestra los nodos conectados. Si no se encuentran solos, añade a mano la dirección `ip:puerto` que aparece en *Mis direcciones* del otro móvil.
 
+**Novedades 0.12.0:** firmas poscuánticas. Todo lo que firma tu identidad (registro, acciones en organizaciones, solicitudes y mensajes) lleva ahora dos firmas: Ed25519 y ML-DSA-44 (FIPS 204). Las identidades existentes se actualizan solas al abrir la app. Aunque en el futuro un ordenador cuántico rompiera Ed25519, nadie podría hacerse pasar por ti ni colar acciones falsas con fecha antigua. Las organizaciones nuevas protegen también sus cambios de tipo y la disolución. Ver el estado en *Seguridad → Firmas*.
+
 **Novedades 0.11.2:** los móviles se encuentran aunque su red bloquee la DHT de BitTorrent (UDP): el tablón de entrada se lee y se escribe también por relays HTTPS públicos (Pkarr), a través de Tor. Nuevo formato de tablón: actualiza todos los móviles. *Copiar diagnóstico* también en la pantalla de espera del registro.
 
 **Novedades 0.11.1:** arregla el descubrimiento de móviles: las pruebas automáticas de la DHT ensuciaban el tablón público con direcciones falsas y podían borrar la entrada de un móvil. Ahora se ignoran las direcciones mal formadas, cada móvil se anuncia en dos casillas y la DHT tiene nodos de arranque de reserva (y soporte para redes móviles solo IPv6). Nuevo botón *Copiar diagnóstico* en la pestaña Red. Compatible con 0.11.0: se instala encima.

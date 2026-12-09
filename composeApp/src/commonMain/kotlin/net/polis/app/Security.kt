@@ -74,6 +74,13 @@ fun SecurityTab(ui: Ui) {
             Switch(checked = ui.st.identity?.allowAdd == true, onCheckedChange = { on -> ui.act { ui.node.setAllowAdd(on) } }, enabled = !ui.busy)
         }
         HorizontalDivider()
+        SectionTitle("Firmas")
+        val pqActive = ui.st.registry.users[ui.me]?.pqPub?.isNotEmpty() == true
+        Text(if (pqActive) "Poscuánticas activas: Ed25519 + ML-DSA-44" else "Activando firmas poscuánticas…", style = MaterialTheme.typography.titleSmall)
+        Hint(if (pqActive) "Todo lo que firmas lleva dos firmas: la clásica y una resistente a ordenadores cuánticos. " +
+            "Aunque un día se rompiera la clásica, nadie podría hacerse pasar por ti ni falsificar acciones antiguas."
+        else "Se activan en cuanto el móvil se conecta a la red y publica tu clave ML-DSA.")
+        HorizontalDivider()
         SectionTitle("Bloqueo al abrir Polis")
         Hint("Pide identificarse al abrir la app y al volver a ella. Polis sigue sincronizando en segundo plano aunque esté bloqueada.")
         LockMode.entries.forEach { mode ->
