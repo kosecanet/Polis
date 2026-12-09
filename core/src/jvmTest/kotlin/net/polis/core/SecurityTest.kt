@@ -297,4 +297,44 @@ class SecurityTest {
         join(f, joiner, Crypto.x25519KeyPair(), Crypto.mlkemKeyPair())
         assertTrue(view(f)!!.isMember(joiner.public.b64()))
     }
+
+    // ---------------------------------------------------------------- @usuario único
+
+    private fun register(sim: Sim, who: KeyPair, handle: String, parents: List<String>? = null) =
+        sim.add(who, TxKind.USER, encodeJson(RegisterUser.serializer(),
+            RegisterUser(handle, Crypto.x25519KeyPair().public.b64(), Crypto.mlkemKeyPair().public.b64())), parents = parents)
+
+    @Test
+    fun takenHandleCannotBeRegisteredKnowingly() {
+        val sim = Sim()
+        val first = Crypto.ed25519KeyPair()
+        val second = Crypto.ed25519KeyPair()
+        register(sim, first, "lucia")
+        register(sim, second, "lucia")   // aprueba la anterior: sabía que ya existía
+        val reg = StateBuilder.registry(sim.ordered())
+        assertEquals(listOf(first.public.b64()), reg.handles["lucia"])
+        assertEquals("lucia", reg.users[first.public.b64()]!!.display)
+        assertNull(reg.users[second.public.b64()])
+    }
+
+    @Test
+    fun repeatedHandleCanBeChangedButNotAnUniqueOne() {
+        val sim = Sim()
+        val first = Crypto.ed25519KeyPair()
+        val second = Crypto.ed25519KeyPair()
+        val t1 = register(sim, first, "lucia", parents = emptyList())
+        val t2 = register(sim, second, "lucia", parents = emptyList())   // a la vez, sin conocerse
+        assertEquals(2, StateBuilder.registry(sim.ordered()).handles["lucia"]!!.size)
+        // La segunda elige otro: queda sola con el nuevo y la primera recupera el nombre limpio.
+        register(sim, second, "lucia_2", parents = listOf(t1.id(), t2.id()))
+        var reg = StateBuilder.registry(sim.ordered())
+        assertEquals("lucia", reg.users[first.public.b64()]!!.display)
+        assertEquals("lucia_2", reg.users[second.public.b64()]!!.display)
+        assertEquals(listOf(first.public.b64()), reg.handles["lucia"])
+        // Un @usuario que no está repetido no se puede cambiar.
+        register(sim, first, "otra")
+        reg = StateBuilder.registry(sim.ordered())
+        assertEquals("lucia", reg.users[first.public.b64()]!!.handle)
+        assertNull(reg.handles["otra"])
+    }
 }

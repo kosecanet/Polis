@@ -31,6 +31,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -94,6 +95,7 @@ fun OnboardingScreen(ui: Ui) {
                 modifier = Modifier.fillMaxWidth(),
             )
             Hint("Tus claves se generan en este dispositivo y nadie más las tiene. Haz una copia de seguridad desde la pestaña Red.")
+            Hint("Hace falta conexión a internet: tu @usuario se comprueba en la red antes de registrarlo, para que nadie más pueda tenerlo.")
             Button(onClick = { ui.act { ui.node.createIdentity(handle) } }, enabled = !ui.busy && handle.length >= 3, modifier = Modifier.fillMaxWidth()) {
                 Text(if (ui.busy) "Generando claves…" else "Crear identidad")
             }
@@ -101,6 +103,51 @@ fun OnboardingScreen(ui: Ui) {
         }
     }
     if (restore) RestoreDialog(ui) { restore = false }
+}
+
+/** Identidad creada pero @usuario aún sin publicar: se espera a estar conectado para comprobar que está libre. */
+@Composable
+fun RegisteringScreen(ui: Ui) {
+    val st = ui.st
+    var handle by remember { mutableStateOf("") }
+    Scaffold(snackbarHost = { SnackbarHost(ui.snackbar) }, containerColor = Color.White) { pad ->
+        Column(
+            Modifier.padding(pad).padding(24.dp).fillMaxSize().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Spacer(Modifier.heightIn(min = 24.dp))
+            Icon(Icons.Filled.HowToVote, null, Modifier.size(56.dp), tint = Ink)
+            Text("@${st.identity?.handle}", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            if (st.handleTaken) {
+                Text("Ese @usuario ya lo tiene otra persona en la red. Elige otro.", color = MaterialTheme.colorScheme.error)
+                OutlinedTextField(
+                    value = handle, onValueChange = { handle = it.take(25) },
+                    label = { Text("Nuevo @usuario") }, prefix = { Text("@") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                Button(onClick = { ui.act { ui.node.changeHandle(handle) } }, enabled = !ui.busy && handle.length >= 3, modifier = Modifier.fillMaxWidth()) {
+                    Text("Usar este @usuario")
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
+                    Text(when {
+                        st.synced -> "Comprobando que tu @usuario está libre…"
+                        st.peers.isNotEmpty() -> "Sincronizando con la red…"
+                        else -> "Conectando a la red para comprobar que tu @usuario está libre…"
+                    })
+                }
+                if (st.internetStatus.isNotBlank()) Hint(st.internetStatus)
+                st.directoryStatus.takeIf { it.isNotBlank() }?.let { Hint(it) }
+                Hint("Tu @usuario solo se registra cuando el móvil está conectado con otros nodos de Polis, " +
+                    "para que nunca pueda haber dos iguales. Necesitas conexión a internet y que haya al menos otro móvil con Polis conectado.")
+                OutlinedTextField(
+                    value = handle, onValueChange = { handle = it.take(25) },
+                    label = { Text("Cambiar @usuario") }, prefix = { Text("@") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(onClick = { ui.act { ui.node.changeHandle(handle) } }, enabled = !ui.busy && handle.length >= 3) { Text("Cambiar") }
+            }
+        }
+    }
 }
 
 @Composable
@@ -203,7 +250,19 @@ private fun OrgListTab(ui: Ui) {
     val requests = visible.filter { it.request }
     val entries: List<Pair<Long, Any>> =
         myOrgs.map { orgActivity(it) to it as Any } + visible.filter { !it.request }.map { it.lastTime to it as Any }
+    val conflict = remember(ui.st.registry, ui.st.identity) { ui.node.handleConflict() }
+    var newHandle by remember { mutableStateOf("") }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (conflict) item {
+            OutlinedCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Tu @usuario está repetido", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error)
+                    Hint("Otra persona registró @${ui.st.identity?.handle} antes que tú, cuando vuestros móviles no estaban conectados. Elige otro.")
+                    OutlinedTextField(newHandle, { newHandle = it.take(25) }, label = { Text("Nuevo @usuario") }, prefix = { Text("@") }, singleLine = true)
+                    Button(onClick = { ui.act { ui.node.changeHandle(newHandle) } }, enabled = !ui.busy && newHandle.length >= 3) { Text("Cambiar") }
+                }
+            }
+        }
         if (bg == BackgroundStatus.NEEDS_PERMISSION) item {
             OutlinedCard(Modifier.fillMaxWidth().clickable { ui.platform.enableBackground() }) {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {

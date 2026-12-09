@@ -72,6 +72,11 @@ data class Identity(
     val contactCards: Map<String, ContactCard> = emptyMap(),
     /** Permite que la administración de una organización me añada sin que yo lo pida. */
     val allowAdd: Boolean = false,
+    /**
+     * El @usuario ya está publicado en la red. Una identidad nueva no lo publica hasta estar
+     * conectada y sincronizada, para comprobar antes que nadie lo tiene. (Las antiguas ya lo están.)
+     */
+    val registered: Boolean = true,
 ) {
     val boxKeyPair: KeyPair get() = KeyPair(boxPriv.unb64(), boxPub.unb64())
     val boxKeys: BoxKeys get() = BoxKeys(boxKeyPair, kemPriv.unb64(), kemPub.unb64())

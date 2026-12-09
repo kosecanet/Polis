@@ -58,6 +58,10 @@ class NodeIntegrationTest {
             b.addPeer("127.0.0.1:47571")
             c.addPeer("127.0.0.1:47571")
             waitFor("B conoce el registro de #partido-verde") { orgId in b.state.value.registry.orgs }
+            // Los @usuario se publican al quedar sincronizados con la red.
+            waitFor("los tres @usuario registrados") {
+                listOf(a, b, c).all { n -> n.state.value.identity!!.registered && n.state.value.registry.users.size == 3 }
+            }
 
             b.acceptInvite(a.inviteCode(orgId).let { code ->
                 // El código lleva direcciones de A; forzamos la de loopback para el test.

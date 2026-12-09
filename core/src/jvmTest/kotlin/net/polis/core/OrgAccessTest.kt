@@ -75,4 +75,40 @@ class OrgAccessTest {
             }
         }
     }
+
+    @Test
+    fun handleIsOnlyRegisteredOnceConnected() = runBlocking {
+        withTimeout(300_000) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val a = PolisNode(MemoryStorage(), TcpTransport(47621), null, scope)
+            val b = PolisNode(MemoryStorage(), TcpTransport(47622), null, scope)
+            val nodes = listOf(a, b)
+            try {
+                a.start(); b.start()
+                while (!a.state.value.ready || !b.state.value.ready) delay(50)
+                a.createIdentity("mismo")
+                b.createIdentity("mismo")
+                delay(2_000)
+                // Sin conexión nadie publica su @usuario.
+                assertEquals(0, a.state.value.txCount + b.state.value.txCount)
+                assertTrue(a.state.value.identity!!.registered.not() && b.state.value.identity!!.registered.not())
+
+                b.addPeer("127.0.0.1:47621")
+                // Uno de los dos lo consigue; el otro ve que está ocupado y debe elegir otro.
+                fun mustChange(n: PolisNode) = n.state.value.handleTaken || n.handleConflict()
+                waitFor("uno se queda el nombre y al otro se le pide otro", nodes) {
+                    nodes.count { it.state.value.identity!!.registered && !mustChange(it) } == 1 && nodes.count { mustChange(it) } == 1
+                }
+                val loser = nodes.single { mustChange(it) }
+                assertTrue(runCatching { loser.changeHandle("mismo") }.isFailure)
+                loser.changeHandle("otro_nombre")
+                waitFor("los dos registrados", nodes) {
+                    nodes.all { it.state.value.identity!!.registered } && nodes.all { n -> n.state.value.registry.handles.keys == setOf("mismo", "otro_nombre") }
+                }
+                nodes.forEach { n -> assertTrue(n.state.value.registry.handles.values.all { it.size == 1 }, "Ningún @usuario repetido") }
+            } finally {
+                a.stop(); b.stop(); scope.cancel()
+            }
+        }
+    }
 }

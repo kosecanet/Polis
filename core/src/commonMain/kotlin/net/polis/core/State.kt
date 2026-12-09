@@ -173,6 +173,8 @@ object StateBuilder {
         val handles = LinkedHashMap<String, MutableList<String>>()
         val orgs = LinkedHashMap<String, OrgSummary>()
         val orgNames = LinkedHashMap<String, MutableList<String>>()
+        /** Transacción con la que cada identidad registró su @usuario actual. */
+        val userTx = HashMap<String, String>()
         val byId by lazy { ordered.toMap() }
         /** ¿[ancestor] está entre los antecesores de [tx]? Es decir, ¿quien la creó ya lo conocía? */
         fun knew(ancestor: String, tx: Tx): Boolean {
@@ -196,11 +198,18 @@ object StateBuilder {
                     if (body.kemPub.isNotEmpty() && runCatching { body.kemPub.unb64().size }.getOrNull() != SealedBox.KEM_PUB) continue
                     val existing = users[tx.author]
                     // Una identidad solo tiene un @usuario (lo firma con su propia clave); puede renovar sus claves de cifrado.
-                    if (existing != null && existing.handle != h) continue
+                    // Solo puede cambiarlo si el suyo está repetido (dos personas lo registraron a la vez sin saberlo).
+                    if (existing != null && existing.handle != h && handles[existing.handle].orEmpty().size < 2) continue
+                    // @usuario ya registrado por otra identidad y quien lo registra lo sabía: no vale.
+                    if (handles[h].orEmpty().any { other -> other != tx.author && userTx[other]?.let { knew(it, tx) } == true }) continue
+                    if (existing != null && existing.handle != h) handles[existing.handle]?.remove(tx.author)
+                    if (existing == null || existing.handle != h) {
+                        handles.getOrPut(h) { ArrayList() } += tx.author
+                        userTx[tx.author] = id
+                    }
                     val policy = (existing?.addPolicy.orEmpty() + (tx.time to body.allowAdd)).sortedBy { it.first }.takeLast(50)
                     users[tx.author] = UserView(tx.author, h, body.boxPub, h, body.kemPub.ifEmpty { existing?.kemPub.orEmpty() },
                         allowAdd = body.allowAdd, addPolicy = policy)
-                    if (existing == null) handles.getOrPut(h) { ArrayList() } += tx.author
                 }
                 TxKind.ORG -> {
                     val body = decodeOrNull(CreateOrg.serializer(), tx.body) ?: continue
@@ -225,6 +234,7 @@ object StateBuilder {
             }
         }
         // Nombres repetidos: nadie "gana"; todos se muestran con su huella para distinguirlos.
+        handles.values.removeAll { it.isEmpty() }
         for ((h, keys) in handles) if (keys.size > 1) keys.forEach { k -> users[k] = users[k]!!.copy(display = "$h·${shortId(k).take(4)}") }
         for ((n, ids) in orgNames) if (ids.size > 1) ids.forEach { id -> orgs[id] = orgs[id]!!.copy(display = "$n·${id.take(4)}") }
         return Registry(users, handles, orgs, orgNames)

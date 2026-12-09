@@ -44,6 +44,8 @@ data class NodeState(
     val directoryStatus: String = "",
     /** Conectado a algún nodo y con su tangle al día: se puede comprobar si un nombre está libre. */
     val synced: Boolean = false,
+    /** El @usuario elegido ya lo tiene otra persona en la red: hay que elegir otro. */
+    val handleTaken: Boolean = false,
     val txCount: Int = 0,
     val chunkVersion: Int = 0,
     /** Últimos sucesos de red (conexiones, cierres, vetos), sin contenido de mensajes. */
@@ -289,10 +291,69 @@ class PolisNode(
         val h = Names.normalizeHandle(handle)
         require(Names.isValidHandle(h)) { "El @usuario debe tener entre 3 y 24 caracteres: letras, números o _" }
         require(h !in state.value.registry.handles) { "@$h ya está en uso" }
-        val id = Identity.create(h)
+        // Las claves se generan ya (hacen falta para conectarse), pero el @usuario no se publica hasta
+        // estar sincronizado con la red y comprobar que nadie lo tiene. Ver [registerIfReady].
+        val id = Identity.create(h).copy(registered = false)
         mutex.withLock { identity = id; saveIdentity() }
-        publish(KeyPair(id.signPriv.unb64(), id.signPub.unb64()), TxKind.USER, encodeJson(RegisterUser.serializer(), RegisterUser(h, id.boxPub, id.kemPub, id.allowAdd)))
+        recompute()
         startNetwork()
+    }
+
+    /**
+     * Cambia el @usuario elegido: antes de publicarlo, o si el publicado resultó estar repetido
+     * (dos personas lo registraron a la vez sin conexión entre ellas).
+     */
+    suspend fun changeHandle(handle: String) {
+        val me = requireIdentity()
+        val h = Names.normalizeHandle(handle)
+        require(Names.isValidHandle(h)) { "El @usuario debe tener entre 3 y 24 caracteres: letras, números o _" }
+        check(!me.registered || handleConflict()) { "Tu @usuario ya está registrado y no se puede cambiar" }
+        require(state.value.registry.handles[h].orEmpty().none { it != me.signPub }) { "@$h ya está en uso" }
+        if (me.registered) check(state.value.synced) { "Hace falta estar conectado a la red para comprobar que @$h está libre" }
+        val id = mutex.withLock {
+            identity = requireIdentity().copy(handle = h)
+            saveIdentity()
+            identity!!
+        }
+        _state.update { it.copy(handleTaken = false) }
+        if (id.registered) {
+            publish(KeyPair(id.signPriv.unb64(), id.signPub.unb64()), TxKind.USER,
+                encodeJson(RegisterUser.serializer(), RegisterUser(h, id.boxPub, id.kemPub, id.allowAdd)))
+        } else {
+            recompute()
+            registerIfReady()
+        }
+    }
+
+    /** Mi @usuario está repetido y el otro registro es anterior: me toca elegir otro. */
+    fun handleConflict(): Boolean {
+        val me = identity ?: return false
+        if (!me.registered) return false
+        val owners = state.value.registry.handles[me.handle].orEmpty()
+        return owners.size > 1 && owners.first() != me.signPub
+    }
+
+    /** Publica el @usuario cuando ya hay conexión con la red y está comprobado que está libre. */
+    private suspend fun registerIfReady() {
+        if (identity?.registered != false || !state.value.synced) return
+        // Espera corta al azar: si dos móviles nuevos se sincronizan a la vez, lo normal es que uno
+        // registre primero y el otro lo vea ocupado. (Si aun así coinciden, al segundo se le pide otro.)
+        delay(kotlin.random.Random.nextLong(1_000, 6_000))
+        val me = identity ?: return
+        if (me.registered || !state.value.synced) return
+        val taken = state.value.registry.handles[me.handle].orEmpty().any { it != me.signPub }
+        if (taken) {
+            _state.update { it.copy(handleTaken = true) }
+            return
+        }
+        publish(KeyPair(me.signPriv.unb64(), me.signPub.unb64()), TxKind.USER,
+            encodeJson(RegisterUser.serializer(), RegisterUser(me.handle, me.boxPub, me.kemPub, me.allowAdd)))
+        mutex.withLock {
+            identity = identity?.copy(registered = true)
+            saveIdentity()
+        }
+        _state.update { it.copy(handleTaken = false) }
+        recompute()
     }
 
     /** Permite (o no) que la administración de una organización me añada sin que yo lo pida. Es público. */
@@ -302,6 +363,7 @@ class PolisNode(
             saveIdentity()
             identity!!
         }
+        if (!id.registered) { recompute(); return }
         publish(KeyPair(id.signPriv.unb64(), id.signPub.unb64()), TxKind.USER,
             encodeJson(RegisterUser.serializer(), RegisterUser(id.handle, id.boxPub, id.kemPub, allow)))
     }
@@ -916,7 +978,11 @@ class PolisNode(
                 val unknown = mutex.withLock { msg.ids.take(500).filter { it.length == 64 && it !in tangle } }
                 if (unknown.isNotEmpty()) from.send(Wire.GetTx(unknown.take(200)))
                 // Conocemos todo lo que tiene este nodo: ya se puede comprobar si un nombre está libre.
-                else if (!state.value.synced) _state.update { it.copy(synced = true) }
+                else if (!state.value.synced) {
+                    _state.update { it.copy(synced = true) }
+                    // Recién sincronizado: si el @usuario aún no está publicado, se comprueba y se publica ya.
+                    scope.launch { maintain() }
+                }
             }
             is Wire.GetTx -> {
                 val wires = mutex.withLock { msg.ids.take(200).mapNotNull { tangle[it]?.wire() } }
@@ -1037,8 +1103,10 @@ class PolisNode(
             val now = nowMillis()
             // Si mi @usuario no está en el registro (datos de una versión anterior o copia restaurada), se vuelve a publicar.
             val registered = state.value.registry.users[my]
-            val stale = registered == null || registered.kemPub != me.kemPub || registered.boxPub != me.boxPub || registered.allowAdd != me.allowAdd
-            if (stale && attempt("user")) {
+            registerIfReady()
+            val stale = registered == null || registered.kemPub != me.kemPub || registered.boxPub != me.boxPub ||
+                registered.allowAdd != me.allowAdd || registered.handle != me.handle
+            if (me.registered && stale && attempt("user")) {
                 runCatching {
                     publish(KeyPair(me.signPriv.unb64(), me.signPub.unb64()), TxKind.USER,
                         encodeJson(RegisterUser.serializer(), RegisterUser(me.handle, me.boxPub, me.kemPub, me.allowAdd)))

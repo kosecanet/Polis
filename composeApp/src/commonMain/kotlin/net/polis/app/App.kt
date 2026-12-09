@@ -225,6 +225,7 @@ fun PolisApp(node: PolisNode, platform: PlatformActions, nav: Navigator) {
             when {
                 !st.ready -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 st.identity == null -> OnboardingScreen(ui)
+                st.identity?.registered == false -> RegisteringScreen(ui)
                 lock.locked && lock.mode != LockMode.NONE -> LockScreen(ui, lock)
                 else -> when (val s = nav.current) {
                     Screen.Home, Screen.Network, Screen.Security -> MainScreen(ui, s)

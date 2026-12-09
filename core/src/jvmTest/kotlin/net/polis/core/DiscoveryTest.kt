@@ -67,7 +67,7 @@ class DiscoveryTest {
             val cId = d.addContact(code)
             // Se puede escribir al instante, aunque el registro de C aún no haya llegado.
             d.sendMessage(cId, "Hola por QR", emptyList())
-            waitFor("C recibe el mensaje", listOf(c, d)) { c.state.value.conversations.any { it.messages.isNotEmpty() } }
+            waitFor("C recibe el mensaje y el registro de D", listOf(c, d)) { c.state.value.conversations.any { it.messages.isNotEmpty() && it.handle == "dani_qr" } }
             assertEquals("dani_qr", c.state.value.conversations.single().handle)
         } finally {
             c.stop(); d.stop(); socks.close(); scope.cancel()
