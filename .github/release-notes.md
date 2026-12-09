@@ -13,6 +13,8 @@ Versión de pruebas de Polis, firmada con la clave definitiva del proyecto.
 
 La pestaña *Red* muestra los nodos conectados. Si no se encuentran solos, añade a mano la dirección `ip:puerto` que aparece en *Mis direcciones* del otro móvil.
 
+**Novedades 0.10.0:** organizaciones sin invitación. Al crearlas eliges quién puede entrar: *Pública* (entra cualquiera al momento), *Pública con solicitud* (se pide entrar y se acepta) o *Privada* (solo la administración añade gente). Busca organizaciones por nombre desde *Unirme*. Los nombres son únicos en la red: no se puede crear una organización sin estar conectado para comprobarlo (salvo que lo fuerces). Nuevo ajuste en *Seguridad*: *Permitir que me añadan*, para que una administración pueda añadirte por tu @usuario. Los móviles se encuentran antes en la red. Compatible con 0.9.1: se instala encima.
+
 **Novedades 0.9.1:** primera versión firmada con la clave definitiva (ver aviso arriba). Sin cambios funcionales respecto a 0.9.0.
 
 **Novedades 0.9.0:** corrige un fallo por el que dos móviles podían quedarse sin conexión entre sí al añadirse por código de contacto (cada uno se quedaba con una conexión distinta). Compatible con 0.8.0: se instala encima.

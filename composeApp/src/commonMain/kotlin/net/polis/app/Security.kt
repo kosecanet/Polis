@@ -64,6 +64,16 @@ fun SecurityTab(ui: Ui) {
     var pinFor by remember { mutableStateOf(false) }
     var backup by remember { mutableStateOf(false) }
     Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionTitle("Organizaciones")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Permitir que me añadan", style = MaterialTheme.typography.titleSmall)
+                Hint("La administración de cualquier organización podrá añadirte por tu @usuario sin que lo pidas. " +
+                    "Siempre puedes abandonarla. Este ajuste es público.")
+            }
+            Switch(checked = ui.st.identity?.allowAdd == true, onCheckedChange = { on -> ui.act { ui.node.setAllowAdd(on) } }, enabled = !ui.busy)
+        }
+        HorizontalDivider()
         SectionTitle("Bloqueo al abrir Polis")
         Hint("Pide identificarse al abrir la app y al volver a ella. Polis sigue sincronizando en segundo plano aunque esté bloqueada.")
         LockMode.entries.forEach { mode ->

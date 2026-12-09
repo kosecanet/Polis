@@ -66,6 +66,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import net.polis.core.ConversationView
+import net.polis.core.OrgAccess
+import net.polis.core.OrgSummary
 import net.polis.core.OrgView
 import net.polis.core.Perm
 import net.polis.core.RolePresets
@@ -233,8 +235,12 @@ private fun OrgListTab(ui: Ui) {
         }
         if (ui.st.pendingRequests.isNotEmpty()) {
             item { SectionTitle("Solicitudes de ingreso enviadas") }
-            items(ui.st.pendingRequests.entries.toList(), key = { it.key }) { (_, name) ->
-                ListItem(headlineContent = { Text("#$name") }, supportingContent = { Text("Esperando a que la administración te admita") })
+            items(ui.st.pendingRequests.entries.toList(), key = { it.key }) { (orgId, name) ->
+                val public = ui.st.registry.orgs[orgId]?.access == OrgAccess.PUBLIC
+                ListItem(headlineContent = { Text("#$name") }, supportingContent = {
+                    Text(if (public) "Entrando: en cuanto un miembro esté conectado te pasará las claves"
+                    else "Esperando a que la administración te admita")
+                })
             }
         }
     }
@@ -278,24 +284,39 @@ private fun CreateOrgDialog(ui: Ui, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var political by remember { mutableStateOf(true) }
+    var access by remember { mutableStateOf(OrgAccess.REQUEST) }
+    val synced = ui.st.synced
+    val taken = net.polis.core.Names.normalizeOrg(name) in ui.st.registry.orgNames
+    fun create(unchecked: Boolean) {
+        ui.act { ui.node.createOrg(name, description, if (political) RolePresets.political else RolePresets.generic, access, unchecked) }
+        onDismiss()
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Nueva organización") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
-                OutlinedTextField(name, { name = it.take(33) }, label = { Text("#nombre") }, prefix = { Text("#") }, singleLine = true)
+                OutlinedTextField(name, { name = it.take(33) }, label = { Text("#nombre") }, prefix = { Text("#") }, singleLine = true,
+                    isError = taken, supportingText = { if (taken) Text("Ya existe una organización con este nombre") })
                 OutlinedTextField(description, { description = it.take(2000) }, label = { Text("Descripción") }, minLines = 2)
+                Text("¿Quién puede entrar?", style = MaterialTheme.typography.labelLarge)
+                OrgAccess.all.forEach { a ->
+                    ChoiceRow(OrgAccess.label(a), access == a) { access = a }
+                    if (access == a) Hint("   " + OrgAccess.description(a))
+                }
                 Text("Estructura de cargos", style = MaterialTheme.typography.labelLarge)
                 ChoiceRow("Política (Presidencia, Secretaría General, Tesorería…)", political) { political = true }
                 ChoiceRow("Genérica (Coordinación, Junta, Miembro…)", !political) { political = false }
-                Hint("Quedarás como administración. El color y el logo se cambian después en Ajustes.")
+                Hint("Quedarás como administración. El color, el logo y el tipo se cambian después en Ajustes.")
+                if (!synced) {
+                    Text("Aún no estás conectado a la red, así que no se puede comprobar si el nombre está libre. " +
+                        "Espera a que aparezcan nodos en la pestaña Red.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { create(unchecked = true) }, enabled = name.length >= 3 && !taken) { Text("Crear sin comprobar") }
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                ui.act { ui.node.createOrg(name, description, if (political) RolePresets.political else RolePresets.generic) }
-                onDismiss()
-            }, enabled = name.length >= 3) { Text("Crear") }
+            TextButton(onClick = { create(unchecked = false) }, enabled = name.length >= 3 && !taken && synced) { Text("Crear") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
     )
@@ -305,11 +326,20 @@ private fun CreateOrgDialog(ui: Ui, onDismiss: () -> Unit) {
 private fun JoinDialog(ui: Ui, onDismiss: () -> Unit) {
     var code by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
+    val results = remember(query, ui.st.registry, ui.st.orgs) { ui.node.searchOrgs(query) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Unirme a una organización") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(query, { query = it.take(33) }, label = { Text("Buscar por #nombre") }, prefix = { Text("#") }, singleLine = true)
+                if (query.length >= 2 && results.isEmpty()) {
+                    Hint(if (ui.st.synced) "No hay ninguna organización con ese nombre." else "Sin resultados. Aún no estás conectado a la red: espera a ver nodos en la pestaña Red.")
+                }
+                results.forEach { o -> OrgSearchRow(ui, o, note) { onDismiss() } }
+                HorizontalDivider()
+                Text("Con un código de invitación", style = MaterialTheme.typography.labelLarge)
                 OutlinedButton(onClick = { ui.act { ui.platform.scanQr()?.let { code = it.trim() } } }, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Filled.QrCodeScanner, null)
                     Spacer(Modifier.width(8.dp))
@@ -321,10 +351,33 @@ private fun JoinDialog(ui: Ui, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(onClick = { ui.act { ui.node.acceptInvite(code, note) }; onDismiss() }, enabled = code.startsWith("polis1:")) { Text("Enviar solicitud") }
+            TextButton(onClick = { ui.act { ui.node.acceptInvite(code, note) }; onDismiss() }, enabled = code.startsWith("polis1:")) { Text("Enviar con código") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
     )
+}
+
+@Composable
+private fun OrgSearchRow(ui: Ui, o: OrgSummary, note: String, onDone: () -> Unit) {
+    val pending = o.orgId in ui.st.pendingRequests
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("#${o.display}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(OrgAccess.label(o.access), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            when {
+                pending -> Text("Enviada", style = MaterialTheme.typography.labelMedium)
+                o.access == OrgAccess.PUBLIC -> Button(onClick = {
+                    ui.act { ui.node.joinOrg(o.orgId); ui.snackbar.showSnackbar("Entrando en #${o.display}…") }; onDone()
+                }, enabled = !ui.busy) { Text("Entrar") }
+                o.access == OrgAccess.REQUEST -> OutlinedButton(onClick = {
+                    ui.act { ui.node.joinOrg(o.orgId, note); ui.snackbar.showSnackbar("Solicitud enviada a #${o.display}") }; onDone()
+                }, enabled = !ui.busy) { Text("Solicitar") }
+                else -> Text("Solo por invitación", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
 }
 
 // ====================================================================== red
@@ -407,6 +460,7 @@ private fun NetworkTab(ui: Ui) {
         }
         item { SectionTitle("Conectados ahora (${st.peers.size})") }
         if (st.peers.isEmpty()) item { Hint("Buscando nodos en la Wi-Fi y en internet…") }
+        else item { Hint(if (st.synced) "Sincronizado con la red" else "Sincronizando…") }
         items(st.peers, key = { it.peerId }) { p ->
             ListItem(headlineContent = { Text("@${p.handle}") }, supportingContent = { Text(p.address, fontFamily = FontFamily.Monospace) })
         }

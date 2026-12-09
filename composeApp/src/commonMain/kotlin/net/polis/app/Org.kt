@@ -56,7 +56,9 @@ import net.polis.core.DebateView
 import net.polis.core.JoinView
 import net.polis.core.LocalFile
 import net.polis.core.MemberView
+import net.polis.core.OrgAccess
 import net.polis.core.OrgView
+import net.polis.core.UserView
 import net.polis.core.Perm
 import net.polis.core.shortId
 
@@ -173,7 +175,15 @@ private fun DebateCard(ui: Ui, d: DebateView, onClick: () -> Unit) {
 @Composable
 private fun MembersTab(ui: Ui, org: OrgView) {
     var selected by remember { mutableStateOf<MemberView?>(null) }
+    var adding by remember { mutableStateOf(false) }
     LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
+        item {
+            Text("${OrgAccess.label(org.access)} · ${org.members.size} miembros", Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (org.can(ui.me, Perm.MANAGE_MEMBERS)) item {
+            OutlinedButton(onClick = { adding = true }, modifier = Modifier.padding(horizontal = 16.dp), enabled = !ui.busy) { Text("Añadir por @usuario") }
+        }
         val sorted = org.members.values.sortedWith(compareByDescending<MemberView> { org.rankOf(it.identity) }.thenBy { it.handle })
         items(sorted, key = { it.identity }) { m ->
             val roleName = org.roles[m.roleId]?.name ?: m.roleId
@@ -191,6 +201,52 @@ private fun MembersTab(ui: Ui, org: OrgView) {
         }
     }
     selected?.let { m -> MemberDialog(ui, org, m) { selected = null } }
+    if (adding) AddMemberDialog(ui, org) { adding = false }
+}
+
+@Composable
+private fun AddMemberDialog(ui: Ui, org: OrgView, onDismiss: () -> Unit) {
+    var handle by remember { mutableStateOf("") }
+    var picked by remember { mutableStateOf<UserView?>(null) }
+    val myRank = org.rankOf(ui.me)
+    val assignable = org.roles.values.filter { org.isAdmin(ui.me) || it.rank < myRank }.sortedBy { it.rank }
+    var roleId by remember { mutableStateOf(assignable.firstOrNull()?.id ?: "") }
+    val matches = remember(handle, ui.st.registry) { if (handle.length >= 3) ui.node.findUsers(handle) else emptyList() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Añadir a la organización") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(handle, { handle = it.trim().take(25); picked = null }, label = { Text("@usuario") }, prefix = { Text("@") }, singleLine = true)
+                if (handle.length >= 3 && matches.isEmpty()) Hint("No hay nadie con ese @usuario en la red.")
+                matches.forEach { u ->
+                    val member = org.isMember(u.signPub)
+                    ListItem(
+                        headlineContent = { Text("@${u.display}") },
+                        supportingContent = {
+                            Text("Huella ${shortId(u.signPub)} · " + when {
+                                member -> "ya es miembro"
+                                u.allowAdd -> "permite que le añadan"
+                                else -> "no permite que le añadan: que lo solicite"
+                            })
+                        },
+                        modifier = Modifier.clickable(enabled = !member && u.allowAdd) { picked = u },
+                        trailingContent = { if (picked == u) Text("✓") },
+                    )
+                }
+                if (picked != null) {
+                    Text("Cargo", style = MaterialTheme.typography.labelLarge)
+                    assignable.forEach { r -> ChoiceRow(r.name, roleId == r.id) { roleId = r.id } }
+                }
+                Hint("Solo se puede añadir a quien lo permite en su pestaña Seguridad. Comprueba la huella con la persona.")
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { val u = picked!!; ui.act { ui.node.addMember(org.orgId, u.signPub, roleId); ui.snackbar.showSnackbar("@${u.display} añadido") }; onDismiss() },
+                enabled = picked != null && roleId.isNotBlank() && !ui.busy) { Text("Añadir") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
 }
 
 @Composable
@@ -316,7 +372,22 @@ private fun SettingsTab(ui: Ui, org: OrgView) {
     var logo by remember { mutableStateOf<LocalFile?>(null) }
     var removeLogo by remember { mutableStateOf(false) }
     val preview = remember(logo) { logo?.let { ui.platform.decodeImage(it.bytes) } }
+    val founder = remember(org.orgId, ui.st.registry) { ui.node.isFounder(org.orgId) }
+    var access by remember(org.access) { mutableStateOf(org.access) }
     Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SectionTitle("¿Quién puede entrar?")
+        if (founder) {
+            OrgAccess.all.forEach { a ->
+                ChoiceRow(OrgAccess.label(a), access == a) { access = a }
+                if (access == a) Hint("   " + OrgAccess.description(a))
+            }
+            Button(onClick = { ui.act { ui.node.setAccess(org.orgId, access); ui.snackbar.showSnackbar("Tipo cambiado a ${OrgAccess.label(access)}") } },
+                enabled = access != org.access && !ui.busy) { Text("Cambiar tipo") }
+        } else {
+            Text(OrgAccess.label(org.access), style = MaterialTheme.typography.bodyLarge)
+            Hint(OrgAccess.description(org.access) + " Solo quien fundó la organización puede cambiarlo.")
+        }
+        HorizontalDivider()
         SectionTitle("Color de la organización")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             PALETTE.forEach { hex -> ColorDot(parseColor(hex)!!, color.equals(hex, true)) { color = hex } }
