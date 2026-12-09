@@ -27,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class MainlineDht(
     private val bootstrap: List<Pair<String, Int>> = DEFAULT_BOOTSTRAP,
-) : Rendezvous, Directory {
+) : Rendezvous, SlotDirectory {
     companion object {
         val DEFAULT_BOOTSTRAP = listOf(
             "router.bittorrent.com" to 6881,
@@ -253,18 +253,17 @@ class MainlineDht(
     override suspend fun read(slots: List<Int>): List<String> = withContext(Dispatchers.IO) {
         slots.map { slot ->
             async {
-                val salt = DirectoryBoard.salt(slot)
-                val target = Crypto.sha1(DirectoryBoard.publicKey + salt)
+                val pub = DirectoryBoard.publicKey(slot)
+                val target = Crypto.sha1(pub)
                 val found = ArrayList<String>()
                 iterative(target, "get", mapOf("target" to target)) { r ->
                     val v = r["v"] as? ByteArray ?: return@iterative
                     val seq = r["seq"] as? Long ?: return@iterative
                     val sig = r["sig"] as? ByteArray ?: return@iterative
                     val k = r["k"] as? ByteArray ?: return@iterative
-                    if (!k.contentEquals(DirectoryBoard.publicKey)) return@iterative
+                    if (!k.contentEquals(pub)) return@iterative
                     // El valor está firmado: un nodo de la DHT no puede inventarlo.
-                    val signed = DirectoryBoard.signingBuffer(salt, seq, Bencode.encode(v))
-                    if (Crypto.ed25519Verify(k, signed, sig)) synchronized(found) { found += v.decodeToString() }
+                    if (DirectoryBoard.verify(slot, seq, v, sig)) synchronized(found) { found += DirectoryBoard.txtOf(v) }
                 }
                 found
             }
@@ -274,23 +273,21 @@ class MainlineDht(
     /** Escribe un valor en una casilla al azar del tablón (sobrescribe lo que hubiera). */
     override suspend fun write(value: String) = writeSlot((0 until DirectoryBoard.SLOTS).random(), value)
 
-    /** Escribe en una casilla concreta. Devuelve cuántos nodos de la DHT aceptaron guardarlo. */
-    suspend fun writeSlot(slot: Int, value: String): Unit = withContext(Dispatchers.IO) {
-        val salt = DirectoryBoard.salt(slot)
-        val target = Crypto.sha1(DirectoryBoard.publicKey + salt)
+    /** Escribe en una casilla concreta. Guarda en [lastWriteAccepted] cuántos nodos lo aceptaron. */
+    override suspend fun writeSlot(slot: Int, value: String): Unit = withContext(Dispatchers.IO) {
+        val pub = DirectoryBoard.publicKey(slot)
+        val target = Crypto.sha1(pub)
         var maxSeq = 0L
         val nodes = iterative(target, "get", mapOf("target" to target)) { r ->
             (r["seq"] as? Long)?.let { if (it > maxSeq) maxSeq = it }
         }
-        val v = value.encodeToByteArray()
-        require(v.size <= 900)
-        val seq = maxOf(maxSeq + 1, nowMillis() / 1000)
-        val sig = Crypto.ed25519Sign(DirectoryBoard.privateKey, DirectoryBoard.signingBuffer(salt, seq, Bencode.encode(v)))
+        val v = DirectoryBoard.dnsPacket(value)
+        // Como en Pkarr: el número de secuencia es la hora en microsegundos.
+        val seq = maxOf(maxSeq + 1, nowMillis() * 1000)
+        val sig = DirectoryBoard.sign(slot, seq, v)
         val accepted = nodes.filter { it.token != null }.take(K).map { n ->
             async {
-                query(n.addr, "put", mapOf(
-                    "k" to DirectoryBoard.publicKey, "salt" to salt, "seq" to seq, "sig" to sig, "token" to n.token!!, "v" to v,
-                ))
+                query(n.addr, "put", mapOf("k" to pub, "seq" to seq, "sig" to sig, "token" to n.token!!, "v" to v))
             }
         }.awaitAll().count { it != null }
         lastWriteAccepted = accepted

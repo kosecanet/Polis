@@ -28,6 +28,23 @@ class RealDhtTest {
             }
             println("DHT: leído $found")
             assertTrue(entry in found, "No se pudo leer lo escrito en el tablón")
+
+            // Relays HTTPS de Pkarr (informativo: no falla la compilación si un relay está caído).
+            val relay = RelayDirectory()
+            val relaySlot = 10_000 + (0 until 1000).random()
+            val relayEntry = DirectoryBoard.entry("prueba${Crypto.randomBytes(6).hex()}.onion:47470")
+            relay.writeSlot(relaySlot, relayEntry)
+            println("RELAY escritura: ${relay.diagnostics()}")
+            var viaRelay = emptyList<String>()
+            var viaDht = emptyList<String>()
+            repeat(5) {
+                if (relayEntry !in viaRelay || relayEntry !in viaDht) {
+                    delay(3000)
+                    viaRelay = relay.read(listOf(relaySlot))
+                    viaDht = reader.read(listOf(relaySlot))
+                }
+            }
+            println("RELAY lectura por relay=${relayEntry in viaRelay} por DHT directa=${relayEntry in viaDht} · ${relay.diagnostics()}")
         } finally {
             writer.stop(); reader.stop()
         }

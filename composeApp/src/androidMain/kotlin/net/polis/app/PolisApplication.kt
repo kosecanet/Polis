@@ -9,7 +9,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import net.polis.core.FileStorage
+import net.polis.core.CompositeDirectory
 import net.polis.core.MainlineDht
+import net.polis.core.RelayDirectory
 import net.polis.core.PolisNode
 import net.polis.core.TcpTransport
 import net.polis.core.UdpDiscovery
@@ -54,7 +56,9 @@ class PolisApplication : Application() {
         node = PolisNode(
             storage, transport, UdpDiscovery(), CoroutineScope(SupervisorJob() + Dispatchers.Default),
             rendezvous = dht, portMapper = UpnpPortMapper(), anonymity = tor,
-            directory = dht, globalDiscovery = { globalDiscovery.value },
+            // Tablón por la DHT directa y, a la vez, por relays HTTPS (por Tor): así funciona aunque la red bloquee el UDP.
+            directory = CompositeDirectory(listOf(dht, RelayDirectory(socks = { tor.socks }, torRequired = { tor.enabled }))),
+            globalDiscovery = { globalDiscovery.value },
         )
         node.start()
         tor.start()

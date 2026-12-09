@@ -146,6 +146,10 @@ fun RegisteringScreen(ui: Ui) {
                 )
                 TextButton(onClick = { ui.act { ui.node.changeHandle(handle) } }, enabled = !ui.busy && handle.length >= 3) { Text("Cambiar") }
             }
+            OutlinedButton(onClick = {
+                ui.platform.copyText(ui.node.diagnosticsReport())
+                ui.act { ui.snackbar.showSnackbar("Diagnóstico copiado: pégalo donde quieras") }
+            }) { Text("Copiar diagnóstico") }
         }
     }
 }

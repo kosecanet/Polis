@@ -1,5 +1,7 @@
 package net.polis.core
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
@@ -112,20 +114,27 @@ interface Directory {
 }
 
 /**
- * Parámetros del tablón. Su clave de firma es pública a propósito (cualquier nodo Polis debe
+ * Parámetros del tablón. Sus claves de firma son públicas a propósito (cualquier nodo Polis debe
  * poder escribir); por eso lo escrito solo sirve como pista: se comprueba al conectar.
+ *
+ * Cada casilla es un valor mutable de BEP 44 con su propia clave (sin "salt") y el valor es un
+ * paquete DNS con un registro TXT: el formato de Pkarr. Así se puede leer y escribir tanto por la
+ * DHT directa (UDP) como por los relays HTTPS de Pkarr, que sirven en redes que bloquean el UDP.
  */
 object DirectoryBoard {
     const val SLOTS = 32
-    const val VERSION = "p3"
-    val privateKey: ByteArray = Crypto.sha256("polis-tablon-de-entrada-v3".utf8())
-    val publicKey: ByteArray by lazy { Crypto.ed25519PublicOf(privateKey) }
+    const val VERSION = "p4"
 
-    fun salt(slot: Int): ByteArray = "polis3-$slot".utf8()
+    fun privateKey(slot: Int): ByteArray = Crypto.sha256("polis-tablon-de-entrada-v4-$slot".utf8())
+    fun publicKey(slot: Int): ByteArray = Crypto.ed25519PublicOf(privateKey(slot))
 
-    /** Texto firmado según BEP 44: "4:salt<len>:<salt>3:seqi<seq>e1:v<bencode(v)>". */
-    fun signingBuffer(salt: ByteArray, seq: Long, bencodedValue: ByteArray): ByteArray =
-        "4:salt${salt.size}:".utf8() + salt + "3:seqi${seq}e1:v".utf8() + bencodedValue
+    /** Texto firmado según BEP 44 sin salt: "3:seqi<seq>e1:v<bencode(v)>". */
+    fun signingBuffer(seq: Long, value: ByteArray): ByteArray = "3:seqi${seq}e1:v".utf8() + Bencode.encode(value)
+
+    fun sign(slot: Int, seq: Long, value: ByteArray): ByteArray = Crypto.ed25519Sign(privateKey(slot), signingBuffer(seq, value))
+
+    fun verify(slot: Int, seq: Long, value: ByteArray, sig: ByteArray): Boolean =
+        runCatching { Crypto.ed25519Verify(publicKey(slot), signingBuffer(seq, value), sig) }.getOrDefault(false)
 
     fun entry(address: String, now: Long = nowMillis()): String = "$VERSION|$address|${now / 1000}"
 
@@ -140,6 +149,98 @@ object DirectoryBoard {
         if (Addresses.isOnion(addr.host) && !Addresses.isValidOnion(addr.host)) return null
         return parts[1]
     }
+
+    // ---- paquete DNS mínimo (una respuesta con un TXT "_polis") ----
+
+    fun dnsPacket(text: String): ByteArray {
+        val t = text.utf8()
+        require(t.size <= 255)
+        val out = ArrayList<Byte>()
+        fun u8(v: Int) { out += v.toByte() }
+        fun u16(v: Int) { u8(v shr 8 and 0xff); u8(v and 0xff) }
+        u16(0); u16(0x8400); u16(0); u16(1); u16(0); u16(0)   // cabecera: respuesta con 1 registro
+        val label = "_polis".utf8()
+        u8(label.size); label.forEach { out += it }; u8(0)
+        u16(16); u16(1)                                       // TXT, IN
+        u16(0); u16(300)                                      // TTL 300 s
+        u16(t.size + 1); u8(t.size); t.forEach { out += it }
+        return out.toByteArray()
+    }
+
+    /** Textos de los registros TXT de un paquete DNS (formato Pkarr). */
+    fun txtOf(packet: ByteArray): List<String> = runCatching {
+        fun u16(i: Int) = ((packet[i].toInt() and 0xff) shl 8) or (packet[i + 1].toInt() and 0xff)
+        fun skipName(start: Int): Int {
+            var i = start
+            while (true) {
+                val len = packet[i].toInt() and 0xff
+                if (len == 0) return i + 1
+                if (len and 0xc0 == 0xc0) return i + 2
+                i += len + 1
+            }
+        }
+        val qd = u16(4)
+        val an = u16(6)
+        var i = 12
+        repeat(qd) { i = skipName(i) + 4 }
+        val out = ArrayList<String>()
+        repeat(an) {
+            i = skipName(i)
+            val type = u16(i)
+            val rdlen = u16(i + 8)
+            val rd = i + 10
+            if (type == 16) {
+                var j = rd
+                val sb = StringBuilder()
+                while (j < rd + rdlen) {
+                    val l = packet[j].toInt() and 0xff
+                    sb.append(packet.copyOfRange(j + 1, j + 1 + l).decodeToString())
+                    j += l + 1
+                }
+                out += sb.toString()
+            }
+            i = rd + rdlen
+        }
+        out
+    }.getOrDefault(emptyList())
+
+    /** Clave pública en z-base32 (como la usan los relays de Pkarr en la URL). */
+    fun zbase32(data: ByteArray): String {
+        val alphabet = "ybndrfg8ejkmcpqxot1uwisza345h769"
+        val sb = StringBuilder()
+        var buffer = 0
+        var bits = 0
+        for (b in data) {
+            buffer = (buffer shl 8) or (b.toInt() and 0xff)
+            bits += 8
+            while (bits >= 5) {
+                sb.append(alphabet[(buffer shr (bits - 5)) and 31])
+                bits -= 5
+            }
+        }
+        if (bits > 0) sb.append(alphabet[(buffer shl (5 - bits)) and 31])
+        return sb.toString()
+    }
+}
+
+/** Lee y escribe el tablón por varias vías a la vez (DHT directa y relays HTTPS). */
+class CompositeDirectory(private val parts: List<Directory>) : Directory {
+    override suspend fun read(slots: List<Int>): List<String> = kotlinx.coroutines.coroutineScope {
+        parts.map { d -> async { runCatching { d.read(slots) }.getOrDefault(emptyList()) } }.awaitAll().flatten().distinct()
+    }
+
+    override suspend fun write(value: String) = kotlinx.coroutines.coroutineScope {
+        val slot = (0 until DirectoryBoard.SLOTS).random()
+        parts.map { d -> async { runCatching { if (d is SlotDirectory) d.writeSlot(slot, value) else d.write(value) } } }.awaitAll()
+        Unit
+    }
+
+    override fun diagnostics(): String = parts.map { it.diagnostics() }.filter { it.isNotBlank() }.joinToString("\n")
+}
+
+/** Directorio que permite escribir en una casilla concreta (para escribir la misma por todas las vías). */
+interface SlotDirectory : Directory {
+    suspend fun writeSlot(slot: Int, value: String)
 }
 
 /** Apertura automática de puerto en el router (UPnP). Devuelve la dirección pública abierta. */

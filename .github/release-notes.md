@@ -13,6 +13,8 @@ Versión de pruebas de Polis, firmada con la clave definitiva del proyecto.
 
 La pestaña *Red* muestra los nodos conectados. Si no se encuentran solos, añade a mano la dirección `ip:puerto` que aparece en *Mis direcciones* del otro móvil.
 
+**Novedades 0.11.2:** los móviles se encuentran aunque su red bloquee la DHT de BitTorrent (UDP): el tablón de entrada se lee y se escribe también por relays HTTPS públicos (Pkarr), a través de Tor. Nuevo formato de tablón: actualiza todos los móviles. *Copiar diagnóstico* también en la pantalla de espera del registro.
+
 **Novedades 0.11.1:** arregla el descubrimiento de móviles: las pruebas automáticas de la DHT ensuciaban el tablón público con direcciones falsas y podían borrar la entrada de un móvil. Ahora se ignoran las direcciones mal formadas, cada móvil se anuncia en dos casillas y la DHT tiene nodos de arranque de reserva (y soporte para redes móviles solo IPv6). Nuevo botón *Copiar diagnóstico* en la pestaña Red. Compatible con 0.11.0: se instala encima.
 
 **Novedades 0.11.0:** el @usuario es único en la red: al crear tu identidad, la app espera a estar conectada y sincronizada para comprobar que nadie lo tiene antes de registrarlo (hace falta conexión y al menos otro móvil con Polis). Si ya existe, te pide otro. Quien fundó una organización puede *Disolverla* desde la pestaña Miembros: desaparece para todos y el nombre queda libre. Compatible con 0.10.0: se instala encima.

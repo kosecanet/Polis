@@ -357,4 +357,17 @@ class SecurityTest {
             CreateOrg(newId, "partido", box.public.b64(), kem, "s", keyCommit(Crypto.randomBytes(32).b64()))))
         assertEquals(listOf(newId), StateBuilder.registry(f.sim.ordered()).orgNames["partido"])
     }
+
+    @Test
+    fun boardEntriesTravelAsSignedDnsPackets() {
+        val entry = DirectoryBoard.entry("a".repeat(56) + ".onion:47470")
+        val packet = DirectoryBoard.dnsPacket(entry)
+        assertEquals(listOf(entry), DirectoryBoard.txtOf(packet))
+        val seq = 1_700_000_000_000_000L
+        val sig = DirectoryBoard.sign(3, seq, packet)
+        assertTrue(DirectoryBoard.verify(3, seq, packet, sig))
+        assertFalse(DirectoryBoard.verify(4, seq, packet, sig), "Cada casilla tiene su propia clave")
+        assertEquals(52, DirectoryBoard.zbase32(DirectoryBoard.publicKey(0)).length)
+        assertNull(DirectoryBoard.parse(DirectoryBoard.entry("prueba1234.onion:47470")), "Una .onion mal formada no vale")
+    }
 }
