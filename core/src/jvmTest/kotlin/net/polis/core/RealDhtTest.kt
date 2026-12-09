@@ -29,6 +29,16 @@ class RealDhtTest {
             println("DHT: leído $found")
             assertTrue(entry in found, "No se pudo leer lo escrito en el tablón")
 
+        } finally {
+            writer.stop(); reader.stop()
+        }
+    }
+
+    @Test
+    fun boardWorksThroughPkarrRelays() = runBlocking {
+        if (System.getenv("POLIS_REAL_DHT") != "1") return@runBlocking
+        val reader = MainlineDht()
+        try {
             // Relays HTTPS de Pkarr (informativo: no falla la compilación si un relay está caído).
             val relay = RelayDirectory()
             val relaySlot = 10_000 + (0 until 1000).random()
@@ -46,7 +56,7 @@ class RealDhtTest {
             }
             println("DHT: relay lectura por relay=${relayEntry in viaRelay} por DHT directa=${relayEntry in viaDht} · ${relay.diagnostics()}")
         } finally {
-            writer.stop(); reader.stop()
+            reader.stop()
         }
     }
 }
