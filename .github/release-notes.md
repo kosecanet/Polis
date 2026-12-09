@@ -11,6 +11,8 @@ Versión de pruebas de Polis. Firmada con una clave de pruebas: las siguientes v
 
 La pestaña *Red* muestra los nodos conectados. Si no se encuentran solos, añade a mano la dirección `ip:puerto` que aparece en *Mis direcciones* del otro móvil.
 
+**Novedades 0.9.0:** corrige un fallo por el que dos móviles podían quedarse sin conexión entre sí al añadirse por código de contacto (cada uno se quedaba con una conexión distinta). Compatible con 0.8.0: se instala encima.
+
 **Novedades 0.8.0:** descubrimiento global sin servidores (los móviles se encuentran aunque no se conozcan y se puede buscar a cualquiera por @usuario) y código de contacto por QR. Compatible con 0.7.0: se instala encima.
 
 **Novedades 0.7.0:** cifrado híbrido poscuántico (X25519 + ML-KEM-768) en mensajes, repartos de claves, solicitudes y conexiones. **Protocolo v3, incompatible con versiones anteriores**: actualiza todos los móviles y vuelve a crear las organizaciones de prueba. Tu identidad se conserva y recibe sus claves poscuánticas automáticamente.

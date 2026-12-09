@@ -33,7 +33,9 @@ jobs:
           name: test-results
           path: core/build/reports/tests/
           if-no-files-found: ignore
+          retention-days: 1
       - uses: actions/upload-artifact@v4
         with:
           name: polis-debug-apk
           path: composeApp/build/outputs/apk/debug/*.apk
+          retention-days: 1

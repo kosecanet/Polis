@@ -756,11 +756,19 @@ class PolisNode(
             conn.close(); return
         }
         if (isBanned(banKey(ch.remote.host, ch.peerId))) { ch.close(); return }
-        // Si ya hay canal con ese nodo, se queda el que inició la clave menor (decisión simétrica).
+        // Si ya hay canal con ese nodo, los dos extremos deben quedarse con el mismo:
+        // - abiertos desde lados distintos: se queda el que abrió el nodo de clave menor;
+        // - abiertos desde el mismo lado (p. ej. a la vez por red local y por .onion):
+        //   se queda el de sessionId menor, que es idéntico en ambos extremos.
         val keep = channelsLock.withLock {
             val existing = channels[ch.peerId]
             val preferInitiator = me.signPub < ch.peerId
-            if (existing == null || initiator == preferInitiator) {
+            val replace = when {
+                existing == null -> true
+                existing.initiator == initiator -> ch.sessionId < existing.sessionId
+                else -> initiator == preferInitiator
+            }
+            if (replace) {
                 existing?.close()
                 channels[ch.peerId] = ch
                 // Mensajes: media 40/s, ráfaga 400. Transacciones nuevas: media 5/s, ráfaga 1000 (sincronización inicial).

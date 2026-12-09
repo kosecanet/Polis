@@ -180,6 +180,10 @@ class SecureChannel private constructor(
     private val sendKey: ByteArray,
     private val recvKey: ByteArray,
     val peerId: String,
+    /** true si este nodo abrió la conexión. */
+    val initiator: Boolean,
+    /** Hash del saludo: igual en los dos extremos, sirve para desempatar conexiones duplicadas. */
+    val sessionId: String,
 ) {
     private var sendCounter = 1L
     private var recvCounter = 1L
@@ -270,7 +274,7 @@ class SecureChannel private constructor(
                 Crypto.ed25519Verify(theirAuth.sign.unb64(), "polis-auth|$theirRole|".utf8() + th, theirAuth.sig.unb64())
             }.getOrDefault(false)
             if (!ok) throw SecurityException("Firma de identidad inválida")
-            return SecureChannel(conn, sendKey, recvKey, theirAuth.sign)
+            return SecureChannel(conn, sendKey, recvKey, theirAuth.sign, initiator, th.b64())
         }
     }
 }
