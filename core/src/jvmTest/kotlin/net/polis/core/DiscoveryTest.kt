@@ -25,11 +25,14 @@ class DiscoveryTest {
     @Test
     fun strangersFindEachOtherThroughTheBoard() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val socks = fakeSocks(mapOf("nodoa.onion" to 47601, "nodob.onion" to 47602))
+        // En el tablón solo valen .onion v3 bien formadas (56 caracteres).
+        val onionA = "a".repeat(56) + ".onion"
+        val onionB = "b".repeat(56) + ".onion"
+        val socks = fakeSocks(mapOf(onionA to 47601, onionB to 47602))
         val proxy = { PeerAddress("127.0.0.1", socks.localPort) }
         val board = MemoryDirectory()
-        val a = PolisNode(MemoryStorage(), TcpTransport(47601, proxy), null, scope, anonymity = FakeTor("nodoa.onion"), directory = board)
-        val b = PolisNode(MemoryStorage(), TcpTransport(47602, proxy), null, scope, anonymity = FakeTor("nodob.onion"), directory = board)
+        val a = PolisNode(MemoryStorage(), TcpTransport(47601, proxy), null, scope, anonymity = FakeTor(onionA), directory = board)
+        val b = PolisNode(MemoryStorage(), TcpTransport(47602, proxy), null, scope, anonymity = FakeTor(onionB), directory = board)
         try {
             a.start(); b.start()
             while (!a.state.value.ready || !b.state.value.ready) delay(50)
@@ -52,10 +55,10 @@ class DiscoveryTest {
     @Test
     fun contactCodeConnectsWithoutBoardOrOrganization() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val socks = fakeSocks(mapOf("nodoc.onion" to 47603, "nodod.onion" to 47604))
+        val socks = fakeSocks(mapOf("cccccccccccccccccccccccccccccccccccccccccccccccccccccccc.onion" to 47603, "dddddddddddddddddddddddddddddddddddddddddddddddddddddddd.onion" to 47604))
         val proxy = { PeerAddress("127.0.0.1", socks.localPort) }
-        val c = PolisNode(MemoryStorage(), TcpTransport(47603, proxy), null, scope, anonymity = FakeTor("nodoc.onion"), globalDiscovery = { false })
-        val d = PolisNode(MemoryStorage(), TcpTransport(47604, proxy), null, scope, anonymity = FakeTor("nodod.onion"), globalDiscovery = { false })
+        val c = PolisNode(MemoryStorage(), TcpTransport(47603, proxy), null, scope, anonymity = FakeTor("cccccccccccccccccccccccccccccccccccccccccccccccccccccccc.onion"), globalDiscovery = { false })
+        val d = PolisNode(MemoryStorage(), TcpTransport(47604, proxy), null, scope, anonymity = FakeTor("dddddddddddddddddddddddddddddddddddddddddddddddddddddddd.onion"), globalDiscovery = { false })
         try {
             c.start(); d.start()
             while (!c.state.value.ready || !d.state.value.ready) delay(50)

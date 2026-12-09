@@ -35,6 +35,12 @@ class MainlineDht(
             "router.utorrent.com" to 6881,
             "dht.libtorrent.org" to 25401,
         )
+        /** Por si el DNS no resuelve los anteriores (algunas redes lo bloquean). */
+        val FALLBACK_BOOTSTRAP = listOf(
+            "67.215.246.10" to 6881,   // router.bittorrent.com
+            "87.98.162.88" to 6881,    // dht.transmissionbt.com
+            "82.221.103.244" to 6881,  // router.utorrent.com
+        )
         private const val K = 8
         private const val ALPHA = 6
         private const val QUERY_TIMEOUT_MS = 2_500L
@@ -74,6 +80,26 @@ class MainlineDht(
     private var socket: DatagramSocket? = null
     private val observed = ConcurrentHashMap<String, Long>()
     @Volatile private var lastGoodNodes: List<InetSocketAddress> = emptyList()
+    /** Prefijo NAT64 (redes móviles solo IPv6): se usa para hablar con los nodos IPv4 de la DHT. */
+    @Volatile private var nat64: ByteArray? = null
+    @Volatile private var lastResponders = 0
+    @Volatile private var lastError = ""
+    @Volatile private var lastReadEntries = -1
+
+    override fun diagnostics(): String = buildString {
+        append("DHT: ")
+        append(if (lastResponders > 0) "$lastResponders nodos respondieron" else "ningún nodo respondió")
+        if (lastReadEntries >= 0) append(" · leídas $lastReadEntries entradas")
+        append(" · escritura aceptada por $lastWriteAccepted")
+        if (nat64 != null) append(" · NAT64")
+        if (lastError.isNotBlank()) append(" · $lastError")
+    }
+
+    private fun target(addr: InetSocketAddress): InetSocketAddress {
+        val prefix = nat64 ?: return addr
+        val v4 = addr.address as? java.net.Inet4Address ?: return addr
+        return InetSocketAddress(java.net.InetAddress.getByAddress(prefix.copyOf(12) + v4.address), addr.port)
+    }
 
     private suspend fun ensureStarted(): DatagramSocket = startLock.withLock {
         socket?.takeIf { !it.isClosed }?.let { return it }
@@ -103,7 +129,7 @@ class MainlineDht(
         pending[tid.hex()] = deferred
         val msg = Bencode.encode(mapOf("t" to tid, "y" to "q", "q" to q, "a" to args + ("id" to nodeId), "ro" to 1))
         return try {
-            withContext(Dispatchers.IO) { s.send(DatagramPacket(msg, msg.size, to)) }
+            withContext(Dispatchers.IO) { s.send(DatagramPacket(msg, msg.size, target(to))) }
             val r = withTimeoutOrNull(QUERY_TIMEOUT_MS) { deferred.await() } ?: return null
             if (r["y"]?.let { (it as? ByteArray)?.decodeToString() } != "r") return null
             @Suppress("UNCHECKED_CAST")
@@ -142,11 +168,7 @@ class MainlineDht(
      */
     private suspend fun iterative(target: ByteArray, q: String, args: Map<String, Any>, onResponse: (Map<String, Any>) -> Unit): List<Node> =
         withContext(Dispatchers.IO) {
-        val seeds = lastGoodNodes.ifEmpty {
-            bootstrap.flatMap { (h, p) ->
-                runCatching { InetAddress.getAllByName(h).filter { it.address.size == 4 }.map { InetSocketAddress(it, p) } }.getOrDefault(emptyList())
-            }
-        }
+        val seeds = lastGoodNodes.ifEmpty { resolveSeeds() }
         val candidates = LinkedHashMap<String, Node>()
         seeds.forEach { candidates[it.toString()] = Node(null, it) }
         val queried = HashSet<String>()
@@ -178,7 +200,29 @@ class MainlineDht(
         finish(responded, target)
     }
 
+    private fun resolveSeeds(): List<InetSocketAddress> {
+        val v4 = ArrayList<InetSocketAddress>()
+        for ((h, p) in bootstrap) {
+            val all = runCatching { InetAddress.getAllByName(h).toList() }.getOrDefault(emptyList())
+            all.filter { it.address.size == 4 }.forEach { v4 += InetSocketAddress(it, p) }
+            // Red solo IPv6 con DNS64: el DNS devuelve 64:ff9b::a.b.c.d. Se aprende el prefijo para los demás nodos.
+            if (nat64 == null) all.firstOrNull { it.address.size == 16 && isNat64(it.address) }?.let { nat64 = it.address.copyOf(12) }
+        }
+        if (v4.isEmpty()) {
+            lastError = if (nat64 == null) "el DNS no resuelve los nodos de arranque" else ""
+            FALLBACK_BOOTSTRAP.forEach { (ip, p) -> v4 += InetSocketAddress(InetAddress.getByName(ip), p) }
+        }
+        return v4
+    }
+
+    private fun isNat64(a: ByteArray) = a[0] == 0x00.toByte() && a[1] == 0x64.toByte() && a[2] == 0xff.toByte() && a[3] == 0x9b.toByte()
+
     private fun finish(responded: List<Node>, target: ByteArray): List<Node> {
+        lastResponders = responded.size
+        if (responded.isEmpty()) {
+            lastGoodNodes = emptyList()
+            if (lastError.isBlank()) lastError = "sin respuesta por UDP (¿la red bloquea la DHT?)"
+        } else if (lastError.startsWith("sin respuesta")) lastError = ""
         if (responded.isNotEmpty()) lastGoodNodes = responded.shuffled().take(16).map { it.addr }
         return responded.filter { it.id != null }.sortedWith(compareBy(byteComparator) { distance(it.id, target) })
     }
@@ -224,7 +268,7 @@ class MainlineDht(
                 }
                 found
             }
-        }.awaitAll().flatten().distinct()
+        }.awaitAll().flatten().distinct().also { lastReadEntries = it.size }
     }
 
     /** Escribe un valor en una casilla al azar del tablón (sobrescribe lo que hubiera). */

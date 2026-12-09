@@ -85,6 +85,11 @@ object Addresses {
 
     fun isOnion(host: String) = host.endsWith(".onion", ignoreCase = true)
 
+    private val ONION_V3 = Regex("^[a-z2-7]{56}\\.onion$")
+
+    /** Dirección .onion v3 bien formada (56 caracteres base32). */
+    fun isValidOnion(host: String) = ONION_V3.matches(host.lowercase())
+
     /** Direcciones de red local o privadas (se puede conectar sin revelar la IP pública). */
     fun isLocal(host: String): Boolean {
         val h = host.lowercase()
@@ -102,6 +107,8 @@ object Addresses {
 interface Directory {
     suspend fun read(slots: List<Int>): List<String>
     suspend fun write(value: String)
+    /** Estado legible de la última lectura y escritura (para el diagnóstico). */
+    fun diagnostics(): String = ""
 }
 
 /**
@@ -128,7 +135,10 @@ object DirectoryBoard {
         if (parts.size != 3 || parts[0] != VERSION) return null
         val t = parts[2].toLongOrNull() ?: return null
         if (now / 1000 - t > 7 * 86_400 || t > now / 1000 + 600) return null
-        return parts[1].takeIf { PeerAddress.parse(it) != null }
+        val addr = PeerAddress.parse(parts[1]) ?: return null
+        // El tablón es público: una .onion mal formada no puede ser de un nodo Polis.
+        if (Addresses.isOnion(addr.host) && !Addresses.isValidOnion(addr.host)) return null
+        return parts[1]
     }
 }
 

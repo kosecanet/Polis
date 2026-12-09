@@ -13,7 +13,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * Simula Tor con un proxy SOCKS5 falso que traduce "nodoa.onion" al puerto real de A.
+ * Simula Tor con un proxy SOCKS5 falso que traduce "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion" al puerto real de A.
  * Comprueba que, con el modo Tor activo, B conecta por .onion y no publica su IP.
  */
 class TorPathTest {
@@ -21,10 +21,10 @@ class TorPathTest {
     fun connectsThroughOnionAndHidesIp() = runBlocking {
         withTimeout(120_000) {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val socks = fakeSocks(mapOf("nodoa.onion" to 47591))
+            val socks = fakeSocks(mapOf("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion" to 47591))
             val proxy = { PeerAddress("127.0.0.1", socks.localPort) }
-            val a = PolisNode(MemoryStorage(), TcpTransport(47591, proxy), null, scope, anonymity = FakeTor("nodoa.onion"))
-            val b = PolisNode(MemoryStorage(), TcpTransport(47592, proxy), null, scope, anonymity = FakeTor("nodob.onion"))
+            val a = PolisNode(MemoryStorage(), TcpTransport(47591, proxy), null, scope, anonymity = FakeTor("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion"))
+            val b = PolisNode(MemoryStorage(), TcpTransport(47592, proxy), null, scope, anonymity = FakeTor("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.onion"))
             try {
                 a.start(); b.start()
                 while (!a.state.value.ready || !b.state.value.ready) delay(50)
@@ -34,11 +34,11 @@ class TorPathTest {
                 val orgId = a.state.value.orgs.keys.single()
                 val code = a.inviteCode(orgId)
                 val invite = InviteCode.decode(code)!!
-                assertTrue(invite.peers.first().startsWith("nodoa.onion:"), "La invitación debe llevar la .onion: ${invite.peers}")
+                assertTrue(invite.peers.first().startsWith("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion:"), "La invitación debe llevar la .onion: ${invite.peers}")
                 assertFalse(invite.peers.any { !Addresses.isOnion(PeerAddress.parse(it)!!.host) && !Addresses.isLocal(PeerAddress.parse(it)!!.host) },
                     "Con Tor no se publican IPs públicas")
                 // Solo dejamos la .onion para obligar a pasar por el proxy.
-                b.acceptInvite(invite.copy(peers = listOf("nodoa.onion:${Addresses.ONION_PORT}")).encode(), "hola")
+                b.acceptInvite(invite.copy(peers = listOf("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion:${Addresses.ONION_PORT}")).encode(), "hola")
                 val bId = b.state.value.me!!
                 try {
                     withTimeout(60_000) { while (a.state.value.orgs[orgId]!!.pendingJoins.none { it.identity == bId }) delay(100) }

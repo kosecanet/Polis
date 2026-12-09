@@ -531,6 +531,12 @@ private fun NetworkTab(ui: Ui) {
                 Button(onClick = { ui.act { ui.node.addPeer(address) }; address = "" }, enabled = !ui.busy && address.isNotBlank()) { Text("Conectar") }
             }
         }
+        item {
+            OutlinedButton(onClick = {
+                ui.platform.copyText(ui.node.diagnosticsReport())
+                ui.act { ui.snackbar.showSnackbar("Diagnóstico copiado: pégalo donde quieras") }
+            }) { Text("Copiar diagnóstico") }
+        }
         if (st.netLog.isNotEmpty()) {
             item { SectionTitle("Registro de red") }
             items(st.netLog.reversed().take(15)) { Text(it, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall) }

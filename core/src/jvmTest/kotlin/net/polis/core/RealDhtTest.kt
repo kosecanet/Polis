@@ -16,7 +16,8 @@ class RealDhtTest {
         val writer = MainlineDht()
         val reader = MainlineDht()
         try {
-            val slot = 31
+            // Casilla fuera del tablón real (0..31): el test no debe pisar ni ensuciar las entradas de los usuarios.
+            val slot = 10_000 + (0 until 1000).random()
             val entry = DirectoryBoard.entry("prueba${Crypto.randomBytes(6).hex()}.onion:47470")
             writer.writeSlot(slot, entry)
             println("DHT: escritura aceptada por ${writer.lastWriteAccepted} nodos")

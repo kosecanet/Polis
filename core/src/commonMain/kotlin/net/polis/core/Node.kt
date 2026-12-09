@@ -251,8 +251,14 @@ class PolisNode(
                     }
                     found.shuffled().take(6).mapNotNull { PeerAddress.parse(it) }.forEach { a -> launch { dial(a) } }
                 }
-                if (mine != null) runCatching { dir.write(DirectoryBoard.entry(mine)) }
-                _state.update { it.copy(directoryStatus = "Tablón de entrada: ${found.size} nodos encontrados" + if (mine == null) " (aún sin dirección para anunciarse)" else "") }
+                // Sin nadie conectado se anuncia en dos casillas: si alguien pisa una, queda la otra.
+                if (mine != null) repeat(if (alone) 2 else 1) { runCatching { dir.write(DirectoryBoard.entry(mine)) } }
+                val diag = dir.diagnostics()
+                _state.update {
+                    it.copy(directoryStatus = "Tablón de entrada: ${found.size} nodos encontrados" +
+                        (if (mine == null) " (aún sin dirección para anunciarse)" else "") + (if (diag.isNotBlank()) "\n$diag" else ""))
+                }
+                if (found.isNotEmpty()) log("tablón: ${found.size} nodos (${found.joinToString { shortAddr(it) }})")
             } else {
                 _state.update { it.copy(directoryStatus = "Descubrimiento global desactivado") }
             }
@@ -879,6 +885,11 @@ class PolisNode(
         val key = address.toString()
         if (!allowed(key) || key in selfAddresses() || isBanned(banKey(address.host, null))) return
         val onion = Addresses.isOnion(address.host)
+        // .onion mal formada (p. ej. entradas basura del tablón guardadas por versiones anteriores): se olvida.
+        if (onion && !Addresses.isValidOnion(address.host)) {
+            mutex.withLock { knownAddresses -= key; storage.savePeers(knownAddresses.toList()) }
+            return
+        }
         val skip = channelsLock.withLock {
             if (channels.values.any { it.remote.toString() == key } || key in dialing) true else { dialing += key; false }
         }
@@ -888,9 +899,34 @@ class PolisNode(
             val conn = withTimeout(if (onion) 120_000 else 10_000) { transport.connect(address) }
             channelsLock.withLock { dialing -= key }
             handleConnection(conn, initiator = true)
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
             channelsLock.withLock { dialing -= key }
+            val why = if (e is kotlinx.coroutines.TimeoutCancellationException) "sin respuesta" else (e.message ?: e::class.simpleName ?: "error")
+            if (onion || channelsLock.withLock { channels.isEmpty() }) log("no conecta con ${shortAddr(key)}: ${why.take(80)}")
         }
+    }
+
+    /** Informe de red para pegarlo al pedir ayuda. Sin claves ni contenido; las .onion van recortadas. */
+    fun diagnosticsReport(appVersion: String = ""): String {
+        val st = state.value
+        val id = identity
+        return buildString {
+            appendLine("Polis $appVersion · diagnóstico de red")
+            appendLine("@${id?.handle ?: "-"} registrado=${id?.registered} sincronizado=${st.synced} txs=${st.txCount}")
+            appendLine("Tor: ${st.internetStatus.ifBlank { "-" }}")
+            appendLine("Mis direcciones: ${st.localAddresses.joinToString { shortAddr(it) }}")
+            appendLine(st.directoryStatus.ifBlank { "Tablón: -" })
+            appendLine("Conectados (${st.peers.size}): ${st.peers.joinToString { "@" + it.handle + " " + shortAddr(it.address) }}")
+            appendLine("Conocidos (${st.knownAddresses.size}): ${st.knownAddresses.take(15).joinToString { shortAddr(it) }}")
+            appendLine("Organizaciones en el registro: ${st.registry.orgs.size} · usuarios: ${st.registry.users.size}")
+            appendLine("Registro:")
+            st.netLog.takeLast(30).forEach { appendLine("  $it") }
+        }
+    }
+
+    private fun shortAddr(a: String): String {
+        val p = PeerAddress.parse(a) ?: return a.take(20)
+        return if (Addresses.isOnion(p.host)) p.host.take(8) + "….onion" else a
     }
 
     private suspend fun handleConnection(conn: Connection, initiator: Boolean) {
