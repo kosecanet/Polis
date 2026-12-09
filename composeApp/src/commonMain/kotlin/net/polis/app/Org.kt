@@ -88,7 +88,10 @@ fun OrgScreen(ui: Ui, orgId: String) {
             },
         ) { pad ->
             if (org == null || !org.isMember(ui.me)) {
-                Box(Modifier.padding(pad).fillMaxSize(), contentAlignment = Alignment.Center) { Text("Ya no perteneces a esta organización") }
+                val gone = org == null && orgId !in ui.st.registry.orgs
+                Box(Modifier.padding(pad).fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(if (gone) "Esta organización se ha disuelto" else "Ya no perteneces a esta organización")
+                }
                 return@PolisScaffold
             }
             val tabs = OrgTab.entries.filter {
@@ -176,6 +179,8 @@ private fun DebateCard(ui: Ui, d: DebateView, onClick: () -> Unit) {
 private fun MembersTab(ui: Ui, org: OrgView) {
     var selected by remember { mutableStateOf<MemberView?>(null) }
     var adding by remember { mutableStateOf(false) }
+    var dissolving by remember { mutableStateOf(false) }
+    val founder = remember(org.orgId, ui.st.registry) { ui.node.isFounder(org.orgId) }
     LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
         item {
             Text("${OrgAccess.label(org.access)} · ${org.members.size} miembros", Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -195,13 +200,45 @@ private fun MembersTab(ui: Ui, org: OrgView) {
             HorizontalDivider()
         }
         item {
-            TextButton(onClick = { ui.act { ui.node.leave(org.orgId) } }, modifier = Modifier.padding(16.dp), enabled = org.founder != ui.me) {
-                Text("Abandonar la organización")
+            if (founder) {
+                TextButton(onClick = { dissolving = true }, modifier = Modifier.padding(16.dp), enabled = !ui.busy) {
+                    Text("Disolver la organización", color = MaterialTheme.colorScheme.error)
+                }
+            } else {
+                TextButton(onClick = { ui.act { ui.node.leave(org.orgId) } }, modifier = Modifier.padding(16.dp), enabled = org.founder != ui.me) {
+                    Text("Abandonar la organización")
+                }
             }
         }
     }
+    if (dissolving) DissolveDialog(ui, org) { dissolving = false }
     selected?.let { m -> MemberDialog(ui, org, m) { selected = null } }
     if (adding) AddMemberDialog(ui, org) { adding = false }
+}
+
+@Composable
+private fun DissolveDialog(ui: Ui, org: OrgView, onDismiss: () -> Unit) {
+    var typed by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Disolver #${org.name}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Es definitivo y no se puede deshacer: la organización desaparecerá para sus ${org.members.size} miembros, " +
+                    "nadie podrá volver a entrar ni ver sus mesas, votaciones o cuentas, y el nombre #${org.name} quedará libre.")
+                OutlinedTextField(typed, { typed = it.take(40) }, label = { Text("Escribe ${org.name} para confirmar") }, singleLine = true)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                ui.act { ui.node.dissolveOrg(org.orgId); ui.nav.back(); ui.snackbar.showSnackbar("#${org.name} disuelta") }
+                onDismiss()
+            }, enabled = net.polis.core.Names.normalizeOrg(typed) == org.name && !ui.busy) {
+                Text("Disolver", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
 }
 
 @Composable

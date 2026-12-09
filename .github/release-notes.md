@@ -13,6 +13,8 @@ Versión de pruebas de Polis, firmada con la clave definitiva del proyecto.
 
 La pestaña *Red* muestra los nodos conectados. Si no se encuentran solos, añade a mano la dirección `ip:puerto` que aparece en *Mis direcciones* del otro móvil.
 
+**Novedades 0.11.0:** el @usuario es único en la red: al crear tu identidad, la app espera a estar conectada y sincronizada para comprobar que nadie lo tiene antes de registrarlo (hace falta conexión y al menos otro móvil con Polis). Si ya existe, te pide otro. Quien fundó una organización puede *Disolverla* desde la pestaña Miembros: desaparece para todos y el nombre queda libre. Compatible con 0.10.0: se instala encima.
+
 **Novedades 0.10.0:** organizaciones sin invitación. Al crearlas eliges quién puede entrar: *Pública* (entra cualquiera al momento), *Pública con solicitud* (se pide entrar y se acepta) o *Privada* (solo la administración añade gente). Busca organizaciones por nombre desde *Unirme*. Los nombres son únicos en la red: no se puede crear una organización sin estar conectado para comprobarlo (salvo que lo fuerces). Nuevo ajuste en *Seguridad*: *Permitir que me añadan*, para que una administración pueda añadirte por tu @usuario. Los móviles se encuentran antes en la red. Compatible con 0.9.1: se instala encima.
 
 **Novedades 0.9.1:** primera versión firmada con la clave definitiva (ver aviso arriba). Sin cambios funcionales respecto a 0.9.0.

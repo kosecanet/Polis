@@ -105,9 +105,12 @@ object OrgAccess {
     }
 }
 
-/** Cambio de tipo de acceso, firmado por el seudónimo fundador (solo la fundadora puede hacerlo). */
+/**
+ * Cambio de tipo de acceso o disolución, firmado por el seudónimo fundador (solo la fundadora puede).
+ * Disolver es definitivo: la organización desaparece para todos y su nombre queda libre.
+ */
 @Serializable
-data class OrgConfig(val orgId: String, val access: String)
+data class OrgConfig(val orgId: String, val access: String, val dissolved: Boolean = false)
 
 /**
  * Mensaje directo en el tangle. Desde fuera solo se ven dos cajas selladas anónimas y los

@@ -337,4 +337,24 @@ class SecurityTest {
         assertEquals("lucia", reg.users[first.public.b64()]!!.handle)
         assertNull(reg.handles["otra"])
     }
+
+    @Test
+    fun onlyTheFounderDissolvesAndTheNameIsFreed() {
+        val f = found()
+        f.sim.add(Crypto.ed25519KeyPair(), TxKind.ORGCFG, encodeJson(OrgConfig.serializer(), OrgConfig(f.orgId, OrgAccess.REQUEST, dissolved = true)))
+        assertNotNull(StateBuilder.registry(f.sim.ordered()).orgs[f.orgId], "Un extraño no puede disolverla")
+        f.sim.add(f.founderPseudo, TxKind.ORGCFG, encodeJson(OrgConfig.serializer(), OrgConfig(f.orgId, OrgAccess.REQUEST, dissolved = true)))
+        val reg = StateBuilder.registry(f.sim.ordered())
+        assertNull(reg.orgs[f.orgId])
+        assertNull(reg.orgNames["partido"], "El nombre queda libre")
+        assertNull(view(f), "Desaparece también para sus miembros")
+        // Se puede volver a crear una organización con ese nombre.
+        val other = Crypto.ed25519KeyPair()
+        val box = Crypto.x25519KeyPair()
+        val kem = Crypto.mlkemKeyPair().public.b64()
+        val newId = CreateOrg.deriveId(other.public.b64(), box.public.b64(), kem, "s")
+        f.sim.add(other, TxKind.ORG, encodeJson(CreateOrg.serializer(),
+            CreateOrg(newId, "partido", box.public.b64(), kem, "s", keyCommit(Crypto.randomBytes(32).b64()))))
+        assertEquals(listOf(newId), StateBuilder.registry(f.sim.ordered()).orgNames["partido"])
+    }
 }

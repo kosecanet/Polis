@@ -175,6 +175,8 @@ object StateBuilder {
         val orgNames = LinkedHashMap<String, MutableList<String>>()
         /** Transacción con la que cada identidad registró su @usuario actual. */
         val userTx = HashMap<String, String>()
+        /** Organizaciones disueltas: no vuelven aunque se reenvíe su registro. */
+        val dissolved = HashSet<String>()
         val byId by lazy { ordered.toMap() }
         /** ¿[ancestor] está entre los antecesores de [tx]? Es decir, ¿quien la creó ya lo conocía? */
         fun knew(ancestor: String, tx: Tx): Boolean {
@@ -214,7 +216,7 @@ object StateBuilder {
                 TxKind.ORG -> {
                     val body = decodeOrNull(CreateOrg.serializer(), tx.body) ?: continue
                     val n = Names.normalizeOrg(body.name)
-                    if (!Names.isValidOrg(n) || body.orgId in orgs) continue
+                    if (!Names.isValidOrg(n) || body.orgId in orgs || body.orgId in dissolved) continue
                     if (body.orgId != CreateOrg.deriveId(tx.author, body.orgBoxPub, body.orgKemPub, body.salt)) continue
                     if (BoxPub.of(body.orgBoxPub, body.orgKemPub) == null || body.keyCommit.length != 64) continue
                     // Nombre ya registrado y quien lo crea lo sabía (el registro anterior está entre sus antecesores):
@@ -228,7 +230,15 @@ object StateBuilder {
                 TxKind.ORGCFG -> {
                     val body = decodeOrNull(OrgConfig.serializer(), tx.body) ?: continue
                     val o = orgs[body.orgId] ?: continue
-                    if (tx.author != o.founderPseudonym || !OrgAccess.isValid(body.access)) continue
+                    if (tx.author != o.founderPseudonym) continue
+                    if (body.dissolved) {
+                        dissolved += body.orgId
+                        orgs.remove(body.orgId)
+                        orgNames[o.name]?.remove(body.orgId)
+                        if (orgNames[o.name].isNullOrEmpty()) orgNames.remove(o.name)
+                        continue
+                    }
+                    if (!OrgAccess.isValid(body.access)) continue
                     orgs[body.orgId] = o.copy(access = body.access)
                 }
             }

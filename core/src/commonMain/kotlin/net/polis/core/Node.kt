@@ -480,6 +480,16 @@ class PolisNode(
         publish(pseudonym(orgId), TxKind.ORGCFG, encodeJson(OrgConfig.serializer(), OrgConfig(orgId, access)))
     }
 
+    /**
+     * Disuelve la organización (solo la fundadora). Es definitivo: desaparece para todos sus miembros,
+     * nadie puede volver a entrar y el #nombre queda libre.
+     */
+    suspend fun dissolveOrg(orgId: String) {
+        val o = state.value.registry.orgs[orgId] ?: error("Organización no encontrada")
+        require(isFounder(orgId)) { "Solo quien fundó la organización puede disolverla" }
+        publish(pseudonym(orgId), TxKind.ORGCFG, encodeJson(OrgConfig.serializer(), OrgConfig(orgId, o.access, dissolved = true)))
+    }
+
     /** Busca organizaciones por nombre (las mías no salen). */
     fun searchOrgs(query: String): List<OrgSummary> {
         val q = Names.normalizeOrg(query)
