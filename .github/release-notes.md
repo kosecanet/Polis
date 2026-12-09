@@ -1,4 +1,6 @@
-Versión de pruebas de Polis. Firmada con una clave de pruebas: las siguientes versiones de prueba se instalan encima sin perder la identidad.
+Versión de pruebas de Polis, firmada con la clave definitiva del proyecto.
+
+**Importante si tenías instalada una versión anterior (0.9.0 o antes):** estaban firmadas con la clave de pruebas y Android no deja instalar esta encima. Antes de actualizar, haz una copia de seguridad de tu identidad desde la app, desinstala Polis, instala este `.apk` y restaura la copia. A partir de esta versión las siguientes se instalan encima sin perder nada.
 
 **Instalar:** descarga el `.apk` en el móvil y ábrelo (Android pedirá permitir instalar desde esta fuente). Requiere Android 8.0 o superior.
 
@@ -10,6 +12,8 @@ Versión de pruebas de Polis. Firmada con una clave de pruebas: las siguientes v
 5. Abre una mesa de debate y escribe o adjunta archivos desde ambos móviles.
 
 La pestaña *Red* muestra los nodos conectados. Si no se encuentran solos, añade a mano la dirección `ip:puerto` que aparece en *Mis direcciones* del otro móvil.
+
+**Novedades 0.9.1:** primera versión firmada con la clave definitiva (ver aviso arriba). Sin cambios funcionales respecto a 0.9.0.
 
 **Novedades 0.9.0:** corrige un fallo por el que dos móviles podían quedarse sin conexión entre sí al añadirse por código de contacto (cada uno se quedaba con una conexión distinta). Compatible con 0.8.0: se instala encima.
 
