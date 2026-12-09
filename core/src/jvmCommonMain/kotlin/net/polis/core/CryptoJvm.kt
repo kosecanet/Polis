@@ -22,6 +22,13 @@ import org.bouncycastle.pqc.crypto.mlkem.MLKEMKeyPairGenerator
 import org.bouncycastle.pqc.crypto.mlkem.MLKEMParameters
 import org.bouncycastle.pqc.crypto.mlkem.MLKEMPrivateKeyParameters
 import org.bouncycastle.pqc.crypto.mlkem.MLKEMPublicKeyParameters
+import org.bouncycastle.pqc.crypto.mldsa.MLDSAKeyGenerationParameters
+import org.bouncycastle.pqc.crypto.mldsa.MLDSAKeyPairGenerator
+import org.bouncycastle.pqc.crypto.mldsa.MLDSAParameters
+import org.bouncycastle.pqc.crypto.mldsa.MLDSAPrivateKeyParameters
+import org.bouncycastle.pqc.crypto.mldsa.MLDSAPublicKeyParameters
+import org.bouncycastle.pqc.crypto.mldsa.MLDSASigner
+import org.bouncycastle.crypto.params.ParametersWithRandom
 import java.security.SecureRandom
 
 actual fun nowMillis(): Long = System.currentTimeMillis()
@@ -130,5 +137,30 @@ actual object Crypto {
         MLKEMExtractor(MLKEMPrivateKeyParameters(kemParams, privateKey)).extractSecret(ciphertext)
     } catch (_: Exception) {
         null
+    }
+
+    private val dsaParams = MLDSAParameters.ml_dsa_44
+
+    actual fun mldsaKeyPair(): KeyPair {
+        val gen = MLDSAKeyPairGenerator()
+        gen.init(MLDSAKeyGenerationParameters(rng, dsaParams))
+        val kp = gen.generateKeyPair()
+        return KeyPair((kp.private as MLDSAPrivateKeyParameters).encoded, (kp.public as MLDSAPublicKeyParameters).encoded)
+    }
+
+    actual fun mldsaSign(privateKey: ByteArray, message: ByteArray): ByteArray {
+        val s = MLDSASigner()
+        s.init(true, ParametersWithRandom(MLDSAPrivateKeyParameters(dsaParams, privateKey), rng))
+        s.update(message, 0, message.size)
+        return s.generateSignature()
+    }
+
+    actual fun mldsaVerify(publicKey: ByteArray, message: ByteArray, signature: ByteArray): Boolean = try {
+        val s = MLDSASigner()
+        s.init(false, MLDSAPublicKeyParameters(dsaParams, publicKey))
+        s.update(message, 0, message.size)
+        s.verifySignature(signature)
+    } catch (_: Exception) {
+        false
     }
 }

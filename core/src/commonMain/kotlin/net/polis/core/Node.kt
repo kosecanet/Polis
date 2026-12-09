@@ -324,7 +324,7 @@ class PolisNode(
         _state.update { it.copy(handleTaken = false) }
         if (id.registered) {
             publish(KeyPair(id.signPriv.unb64(), id.signPub.unb64()), TxKind.USER,
-                encodeJson(RegisterUser.serializer(), RegisterUser(h, id.boxPub, id.kemPub, id.allowAdd)))
+                encodeJson(RegisterUser.serializer(), id.registration()))
         } else {
             recompute()
             registerIfReady()
@@ -353,7 +353,7 @@ class PolisNode(
             return
         }
         publish(KeyPair(me.signPriv.unb64(), me.signPub.unb64()), TxKind.USER,
-            encodeJson(RegisterUser.serializer(), RegisterUser(me.handle, me.boxPub, me.kemPub, me.allowAdd)))
+            encodeJson(RegisterUser.serializer(), me.registration()))
         mutex.withLock {
             identity = identity?.copy(registered = true)
             saveIdentity()
@@ -371,7 +371,7 @@ class PolisNode(
         }
         if (!id.registered) { recompute(); return }
         publish(KeyPair(id.signPriv.unb64(), id.signPub.unb64()), TxKind.USER,
-            encodeJson(RegisterUser.serializer(), RegisterUser(id.handle, id.boxPub, id.kemPub, allow)))
+            encodeJson(RegisterUser.serializer(), id.registration()))
     }
 
     /** Copia de seguridad de la identidad (claves incluidas) cifrada con contraseña (scrypt + ChaCha20-Poly1305). */
@@ -455,7 +455,9 @@ class PolisNode(
         // El orgId se deriva del seudónimo fundador: nadie más puede registrar el mismo orgId.
         val pseudo = Crypto.ed25519KeyPair()
         val salt = Crypto.randomBytes(16).b64()
-        val orgId = CreateOrg.deriveId(pseudo.public.b64(), orgBox.public.b64(), orgKem.public.b64(), salt)
+        // Clave ML-DSA del seudónimo fundador: los cambios de tipo y la disolución llevarán también su firma.
+        val pseudoPq = Crypto.mldsaKeyPair()
+        val orgId = CreateOrg.deriveId(pseudo.public.b64(), orgBox.public.b64(), orgKem.public.b64(), salt, pseudoPq.public.b64())
         val keys = OrgKeys(orgBox.private.b64(), orgBox.public.b64(), mapOf(0 to listOf(key0)),
             orgKemPriv = orgKem.private.b64(), orgKemPub = orgKem.public.b64())
         mutex.withLock {
@@ -463,11 +465,12 @@ class PolisNode(
                 it.copy(
                     pseudonyms = it.pseudonyms + (orgId to (pseudo.private.b64() to pseudo.public.b64())),
                     orgKeys = it.orgKeys + (orgId to keys),
+                    orgPq = it.orgPq + (orgId to (pseudoPq.private.b64() to pseudoPq.public.b64())),
                 )
             }
             saveIdentity()
         }
-        publish(pseudo, TxKind.ORG, encodeJson(CreateOrg.serializer(), CreateOrg(orgId, n, orgBox.public.b64(), orgKem.public.b64(), salt, keyCommit(key0), access)))
+        publish(pseudo, TxKind.ORG, encodeJson(CreateOrg.serializer(), CreateOrg(orgId, n, orgBox.public.b64(), orgKem.public.b64(), salt, keyCommit(key0), access, pseudoPq.public.b64())))
         publishGrant(orgId, 0, listOf(me.boxPubs), keysOverride = keys)
         sendAction(orgId, OrgAction.Found(description.take(2000), roles, roles.maxBy { it.rank }.id), bootstrap = true)
         maintain()
@@ -483,7 +486,7 @@ class PolisNode(
     suspend fun setAccess(orgId: String, access: String) {
         require(OrgAccess.isValid(access)) { "Tipo de organización no válido" }
         require(isFounder(orgId)) { "Solo quien fundó la organización puede cambiar su tipo" }
-        publish(pseudonym(orgId), TxKind.ORGCFG, encodeJson(OrgConfig.serializer(), OrgConfig(orgId, access)))
+        publish(pseudonym(orgId), TxKind.ORGCFG, encodeJson(OrgConfig.serializer(), signedConfig(OrgConfig(orgId, access))))
     }
 
     /**
@@ -493,7 +496,13 @@ class PolisNode(
     suspend fun dissolveOrg(orgId: String) {
         val o = state.value.registry.orgs[orgId] ?: error("Organización no encontrada")
         require(isFounder(orgId)) { "Solo quien fundó la organización puede disolverla" }
-        publish(pseudonym(orgId), TxKind.ORGCFG, encodeJson(OrgConfig.serializer(), OrgConfig(orgId, o.access, dissolved = true)))
+        publish(pseudonym(orgId), TxKind.ORGCFG, encodeJson(OrgConfig.serializer(), signedConfig(OrgConfig(orgId, o.access, dissolved = true))))
+    }
+
+    /** Añade la firma ML-DSA del seudónimo fundador (si la organización se creó con ella). */
+    private fun signedConfig(cfg: OrgConfig): OrgConfig {
+        val key = identity?.orgPq?.get(cfg.orgId)?.first ?: return cfg
+        return cfg.copy(pqSig = Crypto.mldsaSign(key.unb64(), cfg.pqBytes()).b64())
     }
 
     /** Busca organizaciones por nombre (las mías no salen). */
@@ -538,7 +547,7 @@ class PolisNode(
         val orgPub = BoxPub.of(known?.orgBoxPub ?: orgBoxPub, known?.orgKemPub ?: orgKemPub) ?: error("Claves de la organización no válidas")
         val p = pseudonym(orgId)
         val inner = JoinInner(me.signPub, me.boxPub, me.kemPub, me.handle, p.public.b64(), note.take(500))
-        val signed = inner.copy(sig = me.sign(inner.signingBytes(orgId)))
+        val signed = inner.copy(sig = me.sign(inner.signingBytes(orgId)), pqSig = me.pqSign(inner.signingBytes(orgId)))
         val sealed = SealedBox.seal(orgPub, encodeJson(JoinInner.serializer(), signed).utf8())
         mutex.withLock {
             identity = requireIdentity().let {
@@ -765,7 +774,7 @@ class PolisNode(
             ?: error(if (user == null) "Esa persona aún no está en la red que conoce tu móvil" else "@${user.display} usa una versión antigua de Polis")
         val encrypted = withContext(Dispatchers.Default) { files.map { Chunks.encrypt(it.name, it.mime, it.bytes) } }
         val inner = DmInner(me.signPub, peer, Crypto.randomBytes(12).hex(), text.trim(), encrypted.map { it.ref })
-        val signed = encodeJson(DmInner.serializer(), inner.copy(sig = me.sign(inner.signingBytes()))).utf8()
+        val signed = encodeJson(DmInner.serializer(), inner.copy(sig = me.sign(inner.signingBytes()), pqSig = me.pqSign(inner.signingBytes()))).utf8()
         val boxes = listOf(SealedBox.seal(peerBox, signed), SealedBox.seal(me.boxPubs, signed)).map { it.b64() }.shuffled()
         val chunks = encrypted.flatMap { it.chunks }
         mutex.withLock {
@@ -1151,11 +1160,12 @@ class PolisNode(
             val registered = state.value.registry.users[my]
             registerIfReady()
             val stale = registered == null || registered.kemPub != me.kemPub || registered.boxPub != me.boxPub ||
-                registered.allowAdd != me.allowAdd || registered.handle != me.handle
+                registered.allowAdd != me.allowAdd || registered.handle != me.handle ||
+                (me.pqPub.isNotEmpty() && registered.pqPub.isEmpty())
             if (me.registered && stale && attempt("user")) {
                 runCatching {
                     publish(KeyPair(me.signPriv.unb64(), me.signPub.unb64()), TxKind.USER,
-                        encodeJson(RegisterUser.serializer(), RegisterUser(me.handle, me.boxPub, me.kemPub, me.allowAdd)))
+                        encodeJson(RegisterUser.serializer(), me.registration()))
                 }
             }
             for (org in state.value.orgs.values) {
@@ -1246,7 +1256,8 @@ class PolisNode(
             0 to (me.orgKeys[orgId]?.keys?.get(0)?.firstOrNull()?.unb64() ?: error("Sin clave inicial"))
         } else currentKey(orgOrFail(orgId))
         val p = pseudonym(orgId)
-        val inner = InnerMsg(me.signPub, action, me.sign(InnerMsg.signingBytes(orgId, p.public.b64(), action)))
+        val bytes = InnerMsg.signingBytes(orgId, p.public.b64(), action)
+        val inner = InnerMsg(me.signPub, action, me.sign(bytes), me.pqSign(bytes))
         val ct = SecretBox.seal(key, encodeJson(InnerMsg.serializer(), inner).utf8(), orgId.utf8())
         publish(p, TxKind.MSG, encodeJson(OrgMsg.serializer(), OrgMsg(orgId, epoch, ct.b64(), chunks.map { it.first })), chunks)
     }

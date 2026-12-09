@@ -37,6 +37,11 @@ expect object Crypto {
     fun mlkemEncapsulate(publicKey: ByteArray): KemResult
     /** null si la clave o el texto cifrado no son válidos. */
     fun mlkemDecapsulate(privateKey: ByteArray, ciphertext: ByteArray): ByteArray?
+
+    // ML-DSA-44 (FIPS 204): firmas resistentes a ordenadores cuánticos. Se usan junto a Ed25519 (híbrido).
+    fun mldsaKeyPair(): KeyPair
+    fun mldsaSign(privateKey: ByteArray, message: ByteArray): ByteArray
+    fun mldsaVerify(publicKey: ByteArray, message: ByteArray, signature: ByteArray): Boolean
 }
 
 class KemResult(val ciphertext: ByteArray, val secret: ByteArray)

@@ -8,6 +8,9 @@ data class UserView(
     val allowAdd: Boolean = false,
     /** Historial de ese permiso (hora, valor), para juzgar cada alta según el permiso de su momento. */
     val addPolicy: List<Pair<Long, Boolean>> = emptyList(),
+    /** Clave ML-DSA-44 registrada y transacción que la registró (lo firmado antes de ella puede ser solo Ed25519). */
+    val pqPub: String = "",
+    val pqTx: String = "",
 ) {
     fun allowsAddAt(time: Long): Boolean = addPolicy.lastOrNull { it.first <= time }?.second ?: false
 }
@@ -20,7 +23,41 @@ data class OrgSummary(
     val initialAccess: String = OrgAccess.REQUEST,
     /** Seudónimo que firmó el registro: el único que puede cambiar el tipo de acceso. */
     val founderPseudonym: String = "",
-)
+    /** Clave ML-DSA-44 del seudónimo fundador (organizaciones creadas con firmas poscuánticas). */
+    val pqPub: String = "",
+) {
+    /** Comprueba la firma poscuántica de un cambio de tipo o disolución (las organizaciones antiguas no la tienen). */
+    fun configSigned(cfg: OrgConfig): Boolean =
+        pqPub.isEmpty() || runCatching { Crypto.mldsaVerify(pqPub.unb64(), cfg.pqBytes(), cfg.pqSig.unb64()) }.getOrDefault(false)
+}
+
+/**
+ * Firmas híbridas: lo que firma una identidad lleva Ed25519 y, desde que registró su clave ML-DSA-44,
+ * también ML-DSA. Una firma solo Ed25519 de alguien con clave ML-DSA solo vale si es anterior a ese
+ * registro (está entre sus antecesores): así, aunque un ordenador cuántico rompiera Ed25519, no se
+ * podrían colar acciones falsas ni siquiera con fecha antigua.
+ */
+class PqCheck(private val ordered: List<Pair<String, Tx>>, private val registry: Registry) {
+    private val byId by lazy { ordered.toMap() }
+    private val ancestors = HashMap<String, Set<String>>()
+
+    private fun ancestorsOf(txId: String): Set<String> = ancestors.getOrPut(txId) {
+        val seen = HashSet<String>()
+        val stack = ArrayDeque(byId[txId]?.parents.orEmpty())
+        while (stack.isNotEmpty()) {
+            val p = stack.removeLast()
+            if (seen.add(p)) byId[p]?.let { stack.addAll(it.parents) }
+        }
+        seen
+    }
+
+    fun ok(who: String, message: ByteArray, pqSig: String, txId: String): Boolean {
+        val u = registry.users[who] ?: return true
+        if (u.pqPub.isEmpty()) return true
+        if (pqSig.isNotEmpty() && runCatching { Crypto.mldsaVerify(u.pqPub.unb64(), message, pqSig.unb64()) }.getOrDefault(false)) return true
+        return txId in ancestorsOf(u.pqTx)
+    }
+}
 
 data class MemberView(
     val identity: String,
@@ -209,28 +246,37 @@ object StateBuilder {
                         handles.getOrPut(h) { ArrayList() } += tx.author
                         userTx[tx.author] = id
                     }
+                    // Firma poscuántica: quien ya registró su clave ML-DSA debe firmar con ella todo lo nuevo;
+                    // quien la registra por primera vez demuestra que la posee firmando el registro.
+                    val pqKey = existing?.pqPub?.takeIf { it.isNotEmpty() } ?: body.pqPub
+                    if (pqKey.isNotEmpty()) {
+                        if (body.pqPub != pqKey) continue
+                        val pqOk = runCatching { Crypto.mldsaVerify(pqKey.unb64(), body.pqBytes(tx.author), body.pqSig.unb64()) }.getOrDefault(false)
+                        if (!pqOk) continue
+                    }
                     val policy = (existing?.addPolicy.orEmpty() + (tx.time to body.allowAdd)).sortedBy { it.first }.takeLast(50)
                     users[tx.author] = UserView(tx.author, h, body.boxPub, h, body.kemPub.ifEmpty { existing?.kemPub.orEmpty() },
-                        allowAdd = body.allowAdd, addPolicy = policy)
+                        allowAdd = body.allowAdd, addPolicy = policy,
+                        pqPub = pqKey, pqTx = existing?.pqTx?.takeIf { it.isNotEmpty() } ?: if (pqKey.isNotEmpty()) id else "")
                 }
                 TxKind.ORG -> {
                     val body = decodeOrNull(CreateOrg.serializer(), tx.body) ?: continue
                     val n = Names.normalizeOrg(body.name)
                     if (!Names.isValidOrg(n) || body.orgId in orgs || body.orgId in dissolved) continue
-                    if (body.orgId != CreateOrg.deriveId(tx.author, body.orgBoxPub, body.orgKemPub, body.salt)) continue
+                    if (body.orgId != CreateOrg.deriveId(tx.author, body.orgBoxPub, body.orgKemPub, body.salt, body.pqPub)) continue
                     if (BoxPub.of(body.orgBoxPub, body.orgKemPub) == null || body.keyCommit.length != 64) continue
                     // Nombre ya registrado y quien lo crea lo sabía (el registro anterior está entre sus antecesores):
                     // no vale. Si se crearon a la vez sin conocerse, se aceptan las dos y se distinguen por huella.
                     if (orgNames[n].orEmpty().any { other -> knew(orgs[other]!!.txId, tx) }) continue
                     val access = body.access.takeIf { OrgAccess.isValid(it) } ?: OrgAccess.REQUEST
                     orgs[body.orgId] = OrgSummary(body.orgId, n, body.orgBoxPub, body.orgKemPub, id, body.keyCommit, n,
-                        access = access, initialAccess = access, founderPseudonym = tx.author)
+                        access = access, initialAccess = access, founderPseudonym = tx.author, pqPub = body.pqPub)
                     orgNames.getOrPut(n) { ArrayList() } += body.orgId
                 }
                 TxKind.ORGCFG -> {
                     val body = decodeOrNull(OrgConfig.serializer(), tx.body) ?: continue
                     val o = orgs[body.orgId] ?: continue
-                    if (tx.author != o.founderPseudonym) continue
+                    if (tx.author != o.founderPseudonym || !o.configSigned(body)) continue
                     if (body.dissolved) {
                         dissolved += body.orgId
                         orgs.remove(body.orgId)
@@ -356,6 +402,7 @@ object StateBuilder {
         val finCommits = commits.finance.mapValues { it.value.toMutableSet() }.toMutableMap()
         val wanted = HashSet<String>()
         var access = summary.initialAccess
+        val pq = PqCheck(ordered, registry)
         val awaiting = LinkedHashSet<String>()
         /** Expulsados por otros: no pueden volver a entrar solos en una organización pública. */
         val expelled = HashSet<String>()
@@ -380,7 +427,7 @@ object StateBuilder {
             when (tx.kind) {
                 TxKind.ORGCFG -> {
                     val cfg = decodeOrNull(OrgConfig.serializer(), tx.body) ?: continue
-                    if (cfg.orgId == orgId && tx.author == summary.founderPseudonym && OrgAccess.isValid(cfg.access)) access = cfg.access
+                    if (cfg.orgId == orgId && tx.author == summary.founderPseudonym && OrgAccess.isValid(cfg.access) && summary.configSigned(cfg)) access = cfg.access
                 }
 
                 TxKind.JOIN -> {
@@ -394,7 +441,7 @@ object StateBuilder {
                     if (BoxPub.of(inner.boxPub, inner.kemPub) == null) continue
                     val ok = runCatching {
                         Crypto.ed25519Verify(inner.identity.unb64(), inner.signingBytes(orgId), inner.sig.unb64())
-                    }.getOrDefault(false)
+                    }.getOrDefault(false) && pq.ok(inner.identity, inner.signingBytes(orgId), inner.pqSig, id)
                     if (!ok || inner.identity in members) continue
                     // Organización pública: entra al momento con el cargo más bajo. Cualquier miembro conectado
                     // le entregará las claves (ver [OrgView.awaitingKeys]).
@@ -424,9 +471,10 @@ object StateBuilder {
                 TxKind.MSG -> {
                     val (msg, plain) = openOrgMsg(tx) ?: continue
                     val inner = decodeOrNull(InnerMsg.serializer(), plain.decodeToString()) ?: continue
+                    val signed = InnerMsg.signingBytes(orgId, tx.author, inner.action)
                     val sigOk = runCatching {
-                        Crypto.ed25519Verify(inner.identity.unb64(), InnerMsg.signingBytes(orgId, tx.author, inner.action), inner.sig.unb64())
-                    }.getOrDefault(false)
+                        Crypto.ed25519Verify(inner.identity.unb64(), signed, inner.sig.unb64())
+                    }.getOrDefault(false) && pq.ok(inner.identity, signed, inner.pqSig, id)
                     if (!sigOk) continue
                     // Un seudónimo pertenece siempre a la misma identidad.
                     val bound = bindings[tx.author]
@@ -645,7 +693,8 @@ object DirectMessages {
     fun conversations(ordered: List<Pair<String, Tx>>, me: Identity, registry: Registry, orgs: Collection<OrgView>): List<ConversationView> {
         val box = me.boxKeys
         val byPeer = LinkedHashMap<String, LinkedHashMap<String, DmView>>()
-        for ((_, tx) in ordered) {
+        val pq = PqCheck(ordered, registry)
+        for ((txId, tx) in ordered) {
             if (tx.kind != TxKind.DM) continue
             val dm = decodeOrNull(DmTx.serializer(), tx.body) ?: continue
             if (dm.boxes.size > 2 || dm.chunks.size > 5 * 161) continue
@@ -655,7 +704,8 @@ object DirectMessages {
             if (inner.from != me.signPub && inner.to != me.signPub) continue
             if (inner.text.length > MAX_TEXT || inner.files.size > MAX_FILES || inner.id.length > 64) continue
             if (inner.files.any { !StateBuilder.validFile(it, dm.chunks) }) continue
-            val ok = runCatching { Crypto.ed25519Verify(inner.from.unb64(), inner.signingBytes(), inner.sig.unb64()) }.getOrDefault(false)
+            val ok = runCatching { Crypto.ed25519Verify(inner.from.unb64(), inner.signingBytes(), inner.sig.unb64()) }.getOrDefault(false) &&
+                pq.ok(inner.from, inner.signingBytes(), inner.pqSig, txId)
             if (!ok) continue
             val mine = inner.from == me.signPub
             val peer = if (mine) inner.to else inner.from

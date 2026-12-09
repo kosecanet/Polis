@@ -77,6 +77,11 @@ data class Identity(
      * conectada y sincronizada, para comprobar antes que nadie lo tiene. (Las antiguas ya lo están.)
      */
     val registered: Boolean = true,
+    /** Par ML-DSA-44 de la identidad: segunda firma, poscuántica. Vacío en identidades antiguas: se genera al cargar. */
+    val pqPriv: String = "",
+    val pqPub: String = "",
+    /** orgId -> par ML-DSA-44 del seudónimo fundador (para cambiar el tipo o disolver la organización). */
+    val orgPq: Map<String, Pair<String, String>> = emptyMap(),
 ) {
     val boxKeyPair: KeyPair get() = KeyPair(boxPriv.unb64(), boxPub.unb64())
     val boxKeys: BoxKeys get() = BoxKeys(boxKeyPair, kemPriv.unb64(), kemPub.unb64())
@@ -84,12 +89,28 @@ data class Identity(
 
     /** Añade el par ML-KEM si falta (identidades creadas antes de la versión poscuántica). */
     fun withPq(): Identity {
-        if (kemPub.isNotBlank()) return this
-        val kem = Crypto.mlkemKeyPair()
-        return copy(kemPriv = kem.private.b64(), kemPub = kem.public.b64())
+        var id = this
+        if (id.kemPub.isBlank()) {
+            val kem = Crypto.mlkemKeyPair()
+            id = id.copy(kemPriv = kem.private.b64(), kemPub = kem.public.b64())
+        }
+        if (id.pqPub.isBlank()) {
+            val dsa = Crypto.mldsaKeyPair()
+            id = id.copy(pqPriv = dsa.private.b64(), pqPub = dsa.public.b64())
+        }
+        return id
     }
 
     fun sign(message: ByteArray): String = Crypto.ed25519Sign(signPriv.unb64(), message).b64()
+
+    /** Firma poscuántica (ML-DSA-44) del mismo mensaje. Vacía si la identidad aún no tiene claves ML-DSA. */
+    fun pqSign(message: ByteArray): String = if (pqPriv.isBlank()) "" else Crypto.mldsaSign(pqPriv.unb64(), message).b64()
+
+    /** Registro público del @usuario, con la firma poscuántica que prueba que posee su clave ML-DSA. */
+    fun registration(): RegisterUser {
+        val r = RegisterUser(handle, boxPub, kemPub, allowAdd, pqPub)
+        return r.copy(pqSig = pqSign(r.pqBytes(signPub)))
+    }
 
     fun pseudonymFor(orgId: String): Pair<Identity, KeyPair> {
         val existing = pseudonyms[orgId]
@@ -109,11 +130,13 @@ data class Identity(
             val sign = Crypto.ed25519KeyPair()
             val box = Crypto.x25519KeyPair()
             val kem = Crypto.mlkemKeyPair()
+            val dsa = Crypto.mldsaKeyPair()
             return Identity(
                 handle = Names.normalizeHandle(handle),
                 signPriv = sign.private.b64(), signPub = sign.public.b64(),
                 boxPriv = box.private.b64(), boxPub = box.public.b64(),
                 kemPriv = kem.private.b64(), kemPub = kem.public.b64(),
+                pqPriv = dsa.private.b64(), pqPub = dsa.public.b64(),
             )
         }
     }

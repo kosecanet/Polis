@@ -110,7 +110,9 @@ object OrgAccess {
  * Disolver es definitivo: la organización desaparece para todos y su nombre queda libre.
  */
 @Serializable
-data class OrgConfig(val orgId: String, val access: String, val dissolved: Boolean = false)
+data class OrgConfig(val orgId: String, val access: String, val dissolved: Boolean = false, val pqSig: String = "") {
+    fun pqBytes() = "polis-orgcfg|$orgId|$access|$dissolved".utf8()
+}
 
 /**
  * Mensaje directo en el tangle. Desde fuera solo se ven dos cajas selladas anónimas y los
@@ -127,6 +129,7 @@ data class DmInner(
     val text: String,
     val files: List<FileRef> = emptyList(),
     val sig: String = "",
+    val pqSig: String = "",
 ) {
     fun signingBytes(): ByteArray {
         val filesJson = encodeJson(kotlinx.serialization.builtins.ListSerializer(FileRef.serializer()), files)
@@ -139,7 +142,15 @@ data class DmInner(
  * [allowAdd]: permite que la administración de una organización le añada sin que lo pida.
  */
 @Serializable
-data class RegisterUser(val handle: String, val boxPub: String, val kemPub: String = "", val allowAdd: Boolean = false)
+data class RegisterUser(
+    val handle: String, val boxPub: String, val kemPub: String = "", val allowAdd: Boolean = false,
+    /** Clave pública ML-DSA-44 de la identidad y su firma de este registro (híbrido con la Ed25519 de la transacción). */
+    val pqPub: String = "",
+    val pqSig: String = "",
+) {
+    fun pqBytes(author: String) =
+        "polis-user|$author|$handle|$boxPub|${Crypto.sha256(kemPub.utf8()).hex()}|$allowAdd|${Crypto.sha256(pqPub.utf8()).hex()}".utf8()
+}
 
 /**
  * Registro público de una #organización. Autor: seudónimo del fundador.
@@ -157,10 +168,15 @@ data class CreateOrg(
     val keyCommit: String,
     /** Tipo de acceso inicial ([OrgAccess]). Las organizaciones antiguas son de solicitud. */
     val access: String = OrgAccess.REQUEST,
+    /** Clave ML-DSA-44 del seudónimo fundador: los cambios de tipo y la disolución llevan también su firma. */
+    val pqPub: String = "",
 ) {
     companion object {
-        fun deriveId(author: String, orgBoxPub: String, orgKemPub: String, salt: String): String =
-            Crypto.sha256("polis-org|$author|$orgBoxPub|${Crypto.sha256(orgKemPub.utf8()).hex()}|$salt".utf8()).copyOf(16).hex()
+        /** El id incluye la clave ML-DSA (si la hay): nadie puede registrar otra organización con el mismo id y otra clave. */
+        fun deriveId(author: String, orgBoxPub: String, orgKemPub: String, salt: String, pqPub: String = ""): String {
+            val pq = if (pqPub.isEmpty()) "" else "|" + Crypto.sha256(pqPub.utf8()).hex()
+            return Crypto.sha256("polis-org|$author|$orgBoxPub|${Crypto.sha256(orgKemPub.utf8()).hex()}|$salt$pq".utf8()).copyOf(16).hex()
+        }
     }
 }
 
@@ -202,6 +218,8 @@ data class JoinInner(
     val pseudonym: String,
     val note: String,
     val sig: String = "",
+    /** Firma ML-DSA-44 de la identidad sobre los mismos datos (híbrida con [sig]). */
+    val pqSig: String = "",
 ) {
     fun signingBytes(orgId: String) = "polis-join|$orgId|$identity|$boxPub|${Crypto.sha256(kemPub.utf8()).hex()}|$handle|$pseudonym|$note".utf8()
 }
@@ -211,7 +229,7 @@ data class JoinInner(
 data class OrgMsg(val orgId: String, val epoch: Int, val ct: String, val chunks: List<String> = emptyList())
 
 @Serializable
-data class InnerMsg(val identity: String, val action: OrgAction, val sig: String) {
+data class InnerMsg(val identity: String, val action: OrgAction, val sig: String, val pqSig: String = "") {
     companion object {
         fun signingBytes(orgId: String, pseudonym: String, action: OrgAction) =
             ("polis-msg|$orgId|$pseudonym|" + PolisJson.encodeToString(OrgAction.serializer(), action)).utf8()

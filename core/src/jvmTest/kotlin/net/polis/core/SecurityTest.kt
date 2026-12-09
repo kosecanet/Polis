@@ -31,10 +31,15 @@ class SecurityTest {
     private val member = Role("miembro", "Miembro", 10, setOf(Perm.READ, Perm.POST, Perm.VOTE))
     private val boss = Role("presi", "Presidencia", 100, Perm.entries.toSet())
 
-    private fun msg(sim: Sim, f: Founding, who: KeyPair, pseudo: KeyPair, action: OrgAction, key: String = f.key0, epoch: Int = 0, time: Long? = null): Tx {
-        val inner = InnerMsg(who.public.b64(), action, Crypto.ed25519Sign(who.private, InnerMsg.signingBytes(f.orgId, pseudo.public.b64(), action)).b64())
+    private fun msg(
+        sim: Sim, f: Founding, who: KeyPair, pseudo: KeyPair, action: OrgAction, key: String = f.key0, epoch: Int = 0, time: Long? = null,
+        pq: ByteArray? = null, parents: List<String>? = null,
+    ): Tx {
+        val bytes = InnerMsg.signingBytes(f.orgId, pseudo.public.b64(), action)
+        val inner = InnerMsg(who.public.b64(), action, Crypto.ed25519Sign(who.private, bytes).b64(),
+            pq?.let { Crypto.mldsaSign(it, bytes).b64() } ?: "")
         val ct = SecretBox.seal(key.unb64(), encodeJson(InnerMsg.serializer(), inner).utf8(), f.orgId.utf8())
-        return sim.add(pseudo, TxKind.MSG, encodeJson(OrgMsg.serializer(), OrgMsg(f.orgId, epoch, ct.b64())), time)
+        return sim.add(pseudo, TxKind.MSG, encodeJson(OrgMsg.serializer(), OrgMsg(f.orgId, epoch, ct.b64())), time, parents)
     }
 
     private fun found(name: String = "partido", access: String = OrgAccess.REQUEST): Founding {
@@ -369,5 +374,75 @@ class SecurityTest {
         assertFalse(DirectoryBoard.verify(4, seq, packet, sig), "Cada casilla tiene su propia clave")
         assertEquals(52, DirectoryBoard.zbase32(DirectoryBoard.publicKey(0)).length)
         assertNull(DirectoryBoard.parse(DirectoryBoard.entry("prueba1234.onion:47470")), "Una .onion mal formada no vale")
+    }
+
+    // ---------------------------------------------------------------- firmas poscuánticas (híbridas)
+
+    private fun pqRegister(f: Founding, dsa: KeyPair, pqPub: String = dsa.public.b64(), signWith: ByteArray? = dsa.private): Tx {
+        val reg = RegisterUser("fundadora", f.founderBox.public.b64(), f.founderKem.public.b64(), pqPub = pqPub)
+        val signed = reg.copy(pqSig = signWith?.let { Crypto.mldsaSign(it, reg.pqBytes(f.founder.public.b64())).b64() } ?: "")
+        return f.sim.add(f.founder, TxKind.USER, encodeJson(RegisterUser.serializer(), signed))
+    }
+
+    @Test
+    fun mldsaSignsAndVerifies() {
+        val k = Crypto.mldsaKeyPair()
+        val sig = Crypto.mldsaSign(k.private, "hola".utf8())
+        assertEquals(2420, sig.size, "ML-DSA-44")
+        assertTrue(Crypto.mldsaVerify(k.public, "hola".utf8(), sig))
+        assertFalse(Crypto.mldsaVerify(k.public, "adiós".utf8(), sig))
+        assertFalse(Crypto.mldsaVerify(Crypto.mldsaKeyPair().public, "hola".utf8(), sig))
+    }
+
+    @Test
+    fun afterRegisteringPqKeyEveryActionNeedsBothSignatures() {
+        val f = found()
+        msg(f.sim, f, f.founder, f.founderPseudo, OrgAction.CreateDebate("d1", "Antigua", ""))
+        val dsa = Crypto.mldsaKeyPair()
+        pqRegister(f, dsa)
+        assertEquals(dsa.public.b64(), StateBuilder.registry(f.sim.ordered()).users[f.founder.public.b64()]!!.pqPub)
+        msg(f.sim, f, f.founder, f.founderPseudo, OrgAction.CreateDebate("d2", "Solo Ed25519", ""))
+        msg(f.sim, f, f.founder, f.founderPseudo, OrgAction.CreateDebate("d3", "Híbrida", ""), pq = dsa.private)
+        // Un atacante que rompiera Ed25519 crea una acción "antigua": fecha y antecesores anteriores al registro.
+        msg(f.sim, f, f.founder, f.founderPseudo, OrgAction.CreateDebate("d4", "Falsa con fecha antigua", ""), time = 1, parents = emptyList())
+        val ids = view(f)!!.debates.map { it.id }.toSet()
+        assertEquals(setOf("d1", "d3"), ids, "Valen la anterior al registro y la híbrida; ni la de solo Ed25519 ni la retrofechada")
+    }
+
+    @Test
+    fun registeredPqKeyCannotBeReplacedOrDropped() {
+        val f = found()
+        val dsa = Crypto.mldsaKeyPair()
+        pqRegister(f, dsa)
+        val other = Crypto.mldsaKeyPair()
+        pqRegister(f, other)                                   // otra clave ML-DSA
+        pqRegister(f, dsa, pqPub = "", signWith = null)        // sin clave ML-DSA
+        pqRegister(f, dsa, signWith = other.private)           // firmado con otra clave
+        assertEquals(dsa.public.b64(), StateBuilder.registry(f.sim.ordered()).users[f.founder.public.b64()]!!.pqPub)
+        // Un registro sin prueba de posesión de la clave ML-DSA no la establece.
+        val g = found("otro")
+        pqRegister(g, dsa, signWith = null)
+        assertEquals("", StateBuilder.registry(g.sim.ordered()).users[g.founder.public.b64()]!!.pqPub)
+    }
+
+    @Test
+    fun orgConfigNeedsFounderPqSignature() {
+        val sim = Sim()
+        val pseudo = Crypto.ed25519KeyPair()
+        val pq = Crypto.mldsaKeyPair()
+        val box = Crypto.x25519KeyPair()
+        val kem = Crypto.mlkemKeyPair().public.b64()
+        val orgId = CreateOrg.deriveId(pseudo.public.b64(), box.public.b64(), kem, "s", pq.public.b64())
+        sim.add(pseudo, TxKind.ORG, encodeJson(CreateOrg.serializer(),
+            CreateOrg(orgId, "segura", box.public.b64(), kem, "s", keyCommit(Crypto.randomBytes(32).b64()), pqPub = pq.public.b64())))
+        assertNotNull(StateBuilder.registry(sim.ordered()).orgs[orgId])
+        // Con la clave Ed25519 del seudónimo pero sin la firma ML-DSA: no se puede disolver.
+        sim.add(pseudo, TxKind.ORGCFG, encodeJson(OrgConfig.serializer(), OrgConfig(orgId, OrgAccess.REQUEST, dissolved = true)))
+        assertNotNull(StateBuilder.registry(sim.ordered()).orgs[orgId])
+        val cfg = OrgConfig(orgId, OrgAccess.REQUEST, dissolved = true)
+        sim.add(pseudo, TxKind.ORGCFG, encodeJson(OrgConfig.serializer(), cfg.copy(pqSig = Crypto.mldsaSign(pq.private, cfg.pqBytes()).b64())))
+        assertNull(StateBuilder.registry(sim.ordered()).orgs[orgId])
+        // El id incluye la clave ML-DSA: otra clave daría otro id.
+        assertNotEquals(orgId, CreateOrg.deriveId(pseudo.public.b64(), box.public.b64(), kem, "s", Crypto.mldsaKeyPair().public.b64()))
     }
 }
