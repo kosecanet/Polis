@@ -11,10 +11,14 @@ class FakeTor(override val onionAddress: String?) : Anonymity {
     override val status = "Tor activo (simulado)"
 }
 
-/** Tablón de entrada en memoria, compartido por los nodos de un test (simula la DHT). */
+/**
+ * Tablón de entrada en memoria, compartido por los nodos de un test (simula la DHT).
+ * Cada lectura devuelve todas las entradas: en la red real un nodo solo mira 8 de las 32
+ * casillas por ronda, y en un test de 90 s eso daba un ~25 % de acierto (test intermitente).
+ */
 class MemoryDirectory : Directory {
     private val slots = HashMap<Int, String>()
-    override suspend fun read(slots: List<Int>): List<String> = synchronized(this) { slots.mapNotNull { this.slots[it] } }
+    override suspend fun read(slots: List<Int>): List<String> = synchronized(this) { this.slots.values.toList() }
     override suspend fun write(value: String) = synchronized(this) { slots[(0 until DirectoryBoard.SLOTS).random()] = value }
 }
 
