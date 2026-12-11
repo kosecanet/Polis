@@ -93,9 +93,10 @@ class NodeIntegrationTest {
             waitFor("A recibe los trozos") { a.readFile(ref) != null }
             assertContentEquals(pdf, a.readFile(ref))
 
-            // C retransmite el tangle pero no puede leer nada de la organización.
-            waitFor("C tiene el tangle") { c.state.value.txCount >= a.state.value.txCount - 1 }
-            assertTrue(c.state.value.orgs.isEmpty())
+            // C no es miembro: guarda el registro (ve que la organización existe) pero nada de dentro.
+            waitFor("C conoce la organización") { orgId in c.state.value.registry.orgs }
+            assertEquals(null, c.topicCounts()[Topics.org(orgId)])
+            assertTrue(c.state.value.orgs.values.none { it.isMember(c.state.value.me!!) })
 
             // ---------- Mensajes directos ----------
             val cId = c.state.value.me!!
