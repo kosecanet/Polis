@@ -35,17 +35,17 @@ class CubosTest {
         val k = Crypto.ed25519KeyPair()
         fun reg(h: String, parents: List<String>) = Tx.create(k, parents, TxKind.USER, encodeJson(RegisterUser.serializer(), RegisterUser(h, "x")))
         // Dos nombres en cubos distintos.
-        var other = "b0"
+        var other = "bbb0"
         var i = 0
-        while (Topics.user(other) == Topics.user("a0")) other = "b${++i}"
-        val a1 = reg("a0", emptyList()); t.add(a1, validate = false)
-        val a2 = reg("a0", listOf(a1.id())); t.add(a2, validate = false)
+        while (Topics.user(other) == Topics.user("aaa0")) other = "bbb${++i}"
+        val a1 = reg("aaa0", emptyList()); t.add(a1, validate = false)
+        val a2 = reg("aaa0", listOf(a1.id())); t.add(a2, validate = false)
         val b1 = reg(other, emptyList()); t.add(b1, validate = false)
         assertEquals(3, t.ordered().size)
         t.remove(t.ids().filter { t.topic(it) == Topics.user(other) })
         assertEquals(listOf(a1.id(), a2.id()), t.ordered().map { it.first })
-        assertEquals(listOf(a2.id()), t.tips(Topics.user("a0")))
-        assertEquals(mapOf(Topics.user("a0") to listOf(a2.id())), t.tipsByTopic(setOf(Topics.user("a0"), Topics.user(other))))
+        assertEquals(listOf(a2.id()), t.tips(Topics.user("aaa0")))
+        assertEquals(mapOf(Topics.user("aaa0") to listOf(a2.id())), t.tipsByTopic(setOf(Topics.user("aaa0"), Topics.user(other))))
     }
 
     private suspend fun waitFor(what: String, nodes: List<PolisNode>, timeout: Long = 90_000, cond: suspend () -> Boolean) {

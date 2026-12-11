@@ -54,3 +54,13 @@ fun fakeSocks(routes: Map<String, Int>): ServerSocket {
     }
     return server
 }
+
+/** Tablón en el que el general está siempre vacío: solo funcionan los puntos de encuentro por tema. */
+class TopicOnlyDirectory : Directory {
+    private val slots = HashMap<Int, String>()
+    override suspend fun read(slots: List<Int>): List<String> = synchronized(this) {
+        slots.filter { it >= DirectoryBoard.SLOTS }.mapNotNull { this.slots[it] }
+    }
+    override suspend fun write(value: String) = Unit
+    override suspend fun writeAt(slot: Int, value: String) = synchronized(this) { if (slot >= DirectoryBoard.SLOTS) slots[slot] = value }
+}
