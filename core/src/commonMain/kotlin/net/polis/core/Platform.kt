@@ -3,6 +3,12 @@ package net.polis.core
 /** Milisegundos desde epoch. */
 expect fun nowMillis(): Long
 
+/** Compresión DEFLATE sin cabecera. */
+expect fun deflateBytes(data: ByteArray): ByteArray
+
+/** Descomprime; null si los datos no valen o pasarían de [max] bytes (contra bombas de descompresión). */
+expect fun inflateBytes(data: ByteArray, max: Int): ByteArray?
+
 class KeyPair(val private: ByteArray, val public: ByteArray)
 
 /**

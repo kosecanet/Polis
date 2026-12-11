@@ -376,10 +376,10 @@ object StateBuilder {
             // Como mucho una caja por reparto y un número acotado de claves por caja.
             // (Abrir cajas es caro: el resultado solo depende de la transacción y de mis claves.)
             val km: KeyMaterial = memo.get("grant|$txId|${me.boxPub}") {
-                g.boxes.take(500).firstNotNullOfOrNull { b ->
-                    runCatching { SealedBox.open(box, b.unb64()) }.getOrNull()
-                        ?.let { decodeOrNull(KeyMaterial.serializer(), it.decodeToString()) }
-                }
+                val boxes = runCatching { g.boxes.take(500).map { it.unb64() } }.getOrNull()
+                val ct = runCatching { g.ct.unb64() }.getOrNull()
+                if (boxes == null || ct == null) null
+                else MultiBox.open(box, boxes, ct, g.aad())?.let { decodeOrNull(KeyMaterial.serializer(), it.decodeToString()) }
             } ?: continue
             if (km.orgId != g.orgId || km.scope != g.scope) continue
             if (km.keys.size > 256 || km.keys.values.any { it.size > 4 }) continue
@@ -502,7 +502,7 @@ object StateBuilder {
             val msg = decodeOrNull(OrgMsg.serializer(), tx.body) ?: return null
             if (msg.orgId != orgId || msg.chunks.size > maxChunks(MAX_ATTACHMENTS)) return null
             val ct = runCatching { msg.ct.unb64() }.getOrNull() ?: return null
-            val plain = epochKeys[msg.epoch].orEmpty().firstNotNullOfOrNull { SecretBox.open(it, ct, orgId.utf8()) } ?: return null
+            val plain = Pack.unz(epochKeys[msg.epoch].orEmpty().firstNotNullOfOrNull { SecretBox.open(it, ct, orgId.utf8()) }) ?: return null
             return msg to plain
         }
 
@@ -520,7 +520,7 @@ object StateBuilder {
             val full = decodeOrNull(OrgMsg.serializer(), tx.body) ?: return null
             val ct = runCatching { full.ct.unb64() }.getOrNull() ?: return null
             var used = ""
-            val plain = valid.firstNotNullOfOrNull { k -> SecretBox.open(k.unb64(), ct, orgId.utf8())?.also { used = k } } ?: return null
+            val plain = Pack.unz(valid.firstNotNullOfOrNull { k -> SecretBox.open(k.unb64(), ct, orgId.utf8())?.also { used = k } }) ?: return null
             val inner = decodeOrNull(InnerMsg.serializer(), plain.decodeToString()) ?: return null
             val signed = InnerMsg.signingBytes(orgId, tx.author, inner.action)
             val edOk = runCatching { Crypto.ed25519Verify(inner.identity.unb64(), signed, inner.sig.unb64()) }.getOrDefault(false)
@@ -544,7 +544,7 @@ object StateBuilder {
                     if (jr.orgId != orgId) continue
                     val orgBox = BoxKeys(KeyPair(validBoxPriv.unb64(), summary.orgBoxPub.unb64()), validKemPriv.unb64(), summary.orgKemPub.unb64())
                     val raw: ByteArray = memo.get("join|$id|${Crypto.sha256(validBoxPriv.utf8()).hex()}") {
-                        runCatching { SealedBox.open(orgBox, jr.sealed.unb64()) }.getOrNull()
+                        Pack.unz(runCatching { SealedBox.open(orgBox, jr.sealed.unb64()) }.getOrNull())
                     } ?: continue
                     val inner = decodeOrNull(JoinInner.serializer(), raw.decodeToString()) ?: continue
                     if (inner.pseudonym != tx.author || inner.note.length > 500) continue
@@ -775,6 +775,7 @@ object StateBuilder {
                             val ct = runCatching { action.ct.unb64() }.getOrNull() ?: continue
                             val data = financeKeys[action.epoch].orEmpty()
                                 .firstNotNullOfOrNull { SecretBox.open(it, ct, "fin|$orgId".utf8()) }
+                                ?.let { Pack.unz(it) }
                                 ?.let { decodeOrNull(LedgerData.serializer(), it.decodeToString()) }
                                 ?.takeIf { d -> d.files.size <= MAX_ATTACHMENTS && d.files.all { validFile(it, msg.chunks) } && d.amountCents > 0 }
                             // Sin clave de finanzas no se sabe qué trozos son: se guardan igual para poder reenviarlos.
@@ -849,10 +850,12 @@ object DirectMessages {
             // Abrir cajas es caro y solo depende de la transacción y de mis claves (la mayoría no son para mí).
             val opened: DecodedDm = memo.get("dm|$txId|${me.boxPub}") {
                 val dm = decodeOrNull(DmTx.serializer(), tx.body)
-                if (dm == null || dm.boxes.size > 2 || dm.chunks.size > 5 * 161) null
-                else dm.boxes.firstNotNullOfOrNull { b ->
-                    runCatching { SealedBox.open(box, b.unb64()) }.getOrNull()?.let { decodeOrNull(DmInner.serializer(), it.decodeToString()) }
-                }?.let { DecodedDm(it, dm.chunks) }
+                val boxes = dm?.let { runCatching { it.boxes.map { b -> b.unb64() } }.getOrNull() }
+                val ct = dm?.let { runCatching { it.ct.unb64() }.getOrNull() }
+                if (dm == null || boxes == null || ct == null || dm.boxes.size > 2 || dm.chunks.size > 5 * 161) null
+                else MultiBox.open(box, boxes, ct, DmTx.AAD)
+                    ?.let { decodeOrNull(DmInner.serializer(), it.decodeToString()) }
+                    ?.let { DecodedDm(it, dm.chunks) }
             } ?: continue
             val inner = opened.inner
             val dm = opened

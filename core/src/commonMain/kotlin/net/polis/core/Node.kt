@@ -83,8 +83,8 @@ class PolisNode(
         private const val DAY_MS = 24L * 3600 * 1000
         /** Si quien convoca no cierra una votación, la administración la cierra pasado este margen. */
         private const val CLOSE_GRACE_MS = 3600_000L
-        /** Cajas por reparto: cada caja híbrida ocupa ~1,5 KB y una transacción admite 64 KB. */
-        private const val GRANT_BATCH = 25
+        /** Destinatarios por reparto: cada uno ocupa ~1,6 KB (su clave sellada) y una transacción admite 64 KB. */
+        private const val GRANT_BATCH = 35
         /** Límites de temas por nodo (y que se aceptan de cada nodo conectado). */
         private const val MAX_TOPICS = 400
         private const val MAX_ORG_TOPICS = 200
@@ -565,7 +565,7 @@ class PolisNode(
         val p = pseudonym(orgId)
         val inner = JoinInner(me.signPub, me.boxPub, me.kemPub, me.handle, p.public.b64(), note.take(500))
         val signed = inner.copy(sig = me.sign(inner.signingBytes(orgId)), pqSig = me.pqSign(inner.signingBytes(orgId)))
-        val sealed = SealedBox.seal(orgPub, encodeJson(JoinInner.serializer(), signed).utf8())
+        val sealed = SealedBox.seal(orgPub, Pack.z(encodeJson(JoinInner.serializer(), signed).utf8()))
         mutex.withLock {
             identity = requireIdentity().let {
                 it.copy(
@@ -726,7 +726,7 @@ class PolisNode(
         val sig = withContext(Dispatchers.Default) { Crypto.mldsaSign(key.first.unb64(), SecretBallot.message(orgId, pollId, sorted)) }
         val ballot = encodeJson(SecretBallot.serializer(), SecretBallot(pollId, sorted, key.second, sig.b64()))
         val (epoch, k) = currentKey(org)
-        val ct = SecretBox.seal(k, ballot.utf8(), orgId.utf8())
+        val ct = SecretBox.seal(k, Pack.z(ballot.utf8()), orgId.utf8())
         // Autor de un solo uso: la papeleta no se puede vincular con nadie.
         publish(Crypto.ed25519KeyPair(), TxKind.BALLOT, encodeJson(OrgMsg.serializer(), OrgMsg(orgId, epoch, ct.b64())))
     }
@@ -837,7 +837,7 @@ class PolisNode(
         val finKey = org.validFinanceKeys[epoch]?.firstOrNull() ?: error("Aún no has recibido la clave de finanzas")
         val encrypted = withContext(Dispatchers.Default) { files.map { Chunks.encrypt(it.name, it.mime, it.bytes) } }
         val full = data.copy(files = encrypted.map { it.ref })
-        val ct = SecretBox.seal(finKey.unb64(), encodeJson(LedgerData.serializer(), full).utf8(), "fin|$orgId".utf8())
+        val ct = SecretBox.seal(finKey.unb64(), Pack.z(encodeJson(LedgerData.serializer(), full).utf8()), "fin|$orgId".utf8())
         sendAction(orgId, OrgAction.Ledger(Crypto.randomBytes(12).hex(), epoch, ct.b64()), encrypted.flatMap { it.chunks })
     }
 
@@ -870,13 +870,12 @@ class PolisNode(
         val encrypted = withContext(Dispatchers.Default) { files.map { Chunks.encrypt(it.name, it.mime, it.bytes) } }
         val inner = DmInner(me.signPub, peer, Crypto.randomBytes(12).hex(), text.trim(), encrypted.map { it.ref }, addedTo)
         val signed = encodeJson(DmInner.serializer(), inner.copy(sig = me.sign(inner.signingBytes()), pqSig = me.pqSign(inner.signingBytes()))).utf8()
-        val boxes = listOf(SealedBox.seal(peerBox, signed), SealedBox.seal(me.boxPubs, signed)).map { it.b64() }.shuffled()
         val chunks = encrypted.flatMap { it.chunks }
         mutex.withLock {
             identity = requireIdentity().let { it.copy(contacts = it.contacts + peer, dmRead = it.dmRead + (peer to nowMillis())) }
             saveIdentity()
         }
-        publish(Crypto.ed25519KeyPair(), TxKind.DM, encodeJson(DmTx.serializer(), DmTx(boxes, chunks.map { it.first }, Topics.mailboxOf(peer))), chunks)
+        publish(Crypto.ed25519KeyPair(), TxKind.DM, encodeJson(DmTx.serializer(), DmTx.build(signed, listOf(peerBox, me.boxPubs), chunks.map { it.first }, Topics.mailboxOf(peer))), chunks)
     }
 
     /** Mi código de contacto (QR o enlace), firmado, con mis direcciones actuales. */
@@ -1475,7 +1474,7 @@ class PolisNode(
         val p = pseudonym(orgId)
         val bytes = InnerMsg.signingBytes(orgId, p.public.b64(), action)
         val inner = InnerMsg(me.signPub, action, me.sign(bytes), me.pqSign(bytes))
-        val ct = SecretBox.seal(key, encodeJson(InnerMsg.serializer(), inner).utf8(), orgId.utf8())
+        val ct = SecretBox.seal(key, Pack.z(encodeJson(InnerMsg.serializer(), inner).utf8()), orgId.utf8())
         publish(p, TxKind.MSG, encodeJson(OrgMsg.serializer(), OrgMsg(orgId, epoch, ct.b64(), chunks.map { it.first })), chunks)
     }
 
@@ -1492,9 +1491,16 @@ class PolisNode(
             else KeyMaterial(orgId, org.validOrgBoxPriv, org.orgBoxPub, org.validKeys, scope, org.validOrgKemPriv, org.orgKemPub)
         }
         val material = encodeJson(KeyMaterial.serializer(), km).utf8()
-        for (batch in recipients.distinctBy { it.x25519.b64() }.chunked(GRANT_BATCH)) {
-            val boxes = batch.map { SealedBox.seal(it, material).b64() }
-            publish(pseudonym(orgId), TxKind.GRANT, encodeJson(KeyGrant.serializer(), KeyGrant(orgId, epoch, boxes.shuffled(), scope)))
+        // Cada reparto debe caber en una transacción: si no cabe, se parte en lotes más pequeños.
+        val pending = ArrayDeque(recipients.distinctBy { it.x25519.b64() })
+        var size = GRANT_BATCH
+        while (pending.isNotEmpty()) {
+            val batch = pending.take(size)
+            val body = withContext(Dispatchers.Default) { encodeJson(KeyGrant.serializer(), KeyGrant.build(orgId, epoch, material, batch, scope)) }
+            if (body.length > Tx.MAX_BODY && size > 1) { size = maxOf(1, size / 2); continue }
+            check(body.length <= Tx.MAX_BODY) { "Claves de la organización demasiado grandes para repartirlas" }
+            publish(pseudonym(orgId), TxKind.GRANT, body)
+            repeat(batch.size) { pending.removeFirst() }
         }
     }
 

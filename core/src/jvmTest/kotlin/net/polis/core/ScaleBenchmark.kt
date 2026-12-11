@@ -49,15 +49,14 @@ class ScaleBenchmark {
         val pseudo = if (u === org.founder) org.pseudo else u.pseudo(org.orgId)
         val bytes = InnerMsg.signingBytes(org.orgId, pseudo.public.b64(), action)
         val inner = InnerMsg(u.id.signPub, action, u.id.sign(bytes), u.id.pqSign(bytes))
-        val ct = SecretBox.seal(org.key0.unb64(), encodeJson(InnerMsg.serializer(), inner).utf8(), org.orgId.utf8())
+        val ct = SecretBox.seal(org.key0.unb64(), Pack.z(encodeJson(InnerMsg.serializer(), inner).utf8()), org.orgId.utf8())
         return Job(pseudo, TxKind.MSG, encodeJson(OrgMsg.serializer(), OrgMsg(org.orgId, 0, ct.b64())))
     }
 
     private fun dmJob(from: User, to: User, text: String): Job {
         val inner = DmInner(from.id.signPub, to.id.signPub, Crypto.randomBytes(12).hex(), text)
         val signed = encodeJson(DmInner.serializer(), inner.copy(sig = from.id.sign(inner.signingBytes()), pqSig = from.id.pqSign(inner.signingBytes()))).utf8()
-        val boxes = listOf(SealedBox.seal(to.id.boxPubs, signed), SealedBox.seal(from.id.boxPubs, signed)).map { it.b64() }
-        return Job(Crypto.ed25519KeyPair(), TxKind.DM, encodeJson(DmTx.serializer(), DmTx(boxes)))
+        return Job(Crypto.ed25519KeyPair(), TxKind.DM, encodeJson(DmTx.serializer(), DmTx.build(signed, listOf(to.id.boxPubs, from.id.boxPubs), emptyList(), Topics.mailboxOf(to.id.signPub))))
     }
 
     private fun text(n: Int) = buildString { while (length < n) append("Propuesta de la asamblea número ${rnd.nextInt(1000)}. ") }.take(n)
@@ -129,8 +128,7 @@ class ScaleBenchmark {
         mine(orgs.map { o ->
             val km = encodeJson(KeyMaterial.serializer(), KeyMaterial(o.orgId, o.orgBox.private.b64(), o.orgBox.public.b64(),
                 mapOf(0 to listOf(o.key0)), GrantScope.ORG, o.orgKem.private.b64(), o.orgKem.public.b64())).utf8()
-            val boxes = o.members.map { SealedBox.seal(it.id.boxPubs, km).b64() }
-            Job(o.pseudo, TxKind.GRANT, encodeJson(KeyGrant.serializer(), KeyGrant(o.orgId, 0, boxes)))
+            Job(o.pseudo, TxKind.GRANT, encodeJson(KeyGrant.serializer(), KeyGrant.build(o.orgId, 0, km, o.members.map { it.id.boxPubs })))
         })
 
         // Tamaños de muestra por tipo (incluye papeleta secreta e inscripción en voto secreto).
@@ -138,8 +136,8 @@ class ScaleBenchmark {
         val sampleSizes = mapOf(
             "registro @usuario" to txs.first { it.kind == TxKind.USER },
             "reparto de claves (20 miembros)" to txs.first { it.kind == TxKind.GRANT },
-        ).mapValues { it.value.wire().length }.toMutableMap()
-        fun sample(label: String, job: Job) { sampleSizes[label] = Tx.create(job.signer, emptyList(), job.kind, job.body).wire().length }
+        ).mapValues { it.value.wire() }.toMutableMap()
+        fun sample(label: String, job: Job) { sampleSizes[label] = Tx.create(job.signer, emptyList(), job.kind, job.body).wire() }
         sample("mensaje en debate (200 caracteres)", msgJob(o0, o0.founder, OrgAction.Post("d", text(200))))
         sample("voto nominal", msgJob(o0, o0.founder, OrgAction.Vote("p", listOf(1))))
         sample("mensaje directo (200 caracteres)", dmJob(users[0], users[1], text(200)))
@@ -147,11 +145,12 @@ class ScaleBenchmark {
         val ballotSig = Crypto.mldsaSign(vk.private, SecretBallot.message(o0.orgId, "p", listOf(0))).b64()
         val ballot = encodeJson(SecretBallot.serializer(), SecretBallot("p", listOf(0), vk.public.b64(), ballotSig))
         sample("papeleta secreta", Job(Crypto.ed25519KeyPair(), TxKind.BALLOT,
-            encodeJson(OrgMsg.serializer(), OrgMsg(o0.orgId, 0, SecretBox.seal(o0.key0.unb64(), ballot.utf8(), o0.orgId.utf8()).b64()))))
+            encodeJson(OrgMsg.serializer(), OrgMsg(o0.orgId, 0, SecretBox.seal(o0.key0.unb64(), Pack.z(ballot.utf8()), o0.orgId.utf8()).b64()))))
         var onion = SecretBallot.keyHashOf(vk.public.b64()).utf8()
         repeat(3) { onion = SealedBox.seal(users[it].id.boxPubs, onion) }
         sample("inscripción voto secreto (3 mezcladores)", msgJob(o0, o0.founder, OrgAction.VoteRegister("p", onion.b64())))
-        sampleSizes.forEach { (k, v) -> line("tamaño: $k = $v B") }
+        // En disco va el texto; por la red, la trama comprimida (antes de cifrarla).
+        sampleSizes.forEach { (k, v) -> line("tamaño: $k = ${v.length} B (por la red ${Pack.z(Wire.TxData(listOf(v)).encode()).size} B)") }
 
         // Actividad: debates, mensajes, votaciones nominales y mensajes directos.
         mine(orgs.map { o -> val d = Crypto.randomBytes(8).hex(); o.debates += d; msgJob(o, o.founder, OrgAction.CreateDebate(d, "Debate", "")) })

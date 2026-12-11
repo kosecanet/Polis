@@ -124,7 +124,19 @@ data class DmTx(
     val chunks: List<String> = emptyList(),
     /** Buzón del destinatario ([Topics.mailboxOf]): decide el tema y quién guarda el mensaje. */
     val mailbox: Int = -1,
-)
+    /** Contenido cifrado una sola vez; [boxes] solo llevan su clave, sellada para cada destinatario. */
+    val ct: String = "",
+) {
+    companion object {
+        val AAD = "polis-dm".utf8()
+
+        /** Mensaje para el destinatario y una copia para mí, cifrado una vez. */
+        fun build(signedInner: ByteArray, recipients: List<BoxPub>, chunks: List<String>, mailbox: Int): DmTx {
+            val s = MultiBox.seal(recipients, signedInner, AAD)
+            return DmTx(s.boxes.map { it.b64() }.shuffled(), chunks, mailbox, s.ct.b64())
+        }
+    }
+}
 
 @Serializable
 data class DmInner(
@@ -192,7 +204,24 @@ fun keyCommit(keyB64: String): String = Crypto.sha256("polis-key|".utf8() + keyB
 
 /** Reparto de claves: cajas selladas anónimas, una por destinatario. */
 @Serializable
-data class KeyGrant(val orgId: String, val epoch: Int, val boxes: List<String>, val scope: String = GrantScope.ORG)
+data class KeyGrant(
+    val orgId: String, val epoch: Int,
+    /** Clave del reparto sellada para cada destinatario. */
+    val boxes: List<String>,
+    val scope: String = GrantScope.ORG,
+    /** Material de claves cifrado una sola vez. */
+    val ct: String = "",
+) {
+    fun aad(): ByteArray = "polis-grant|$orgId|$epoch|$scope".utf8()
+
+    companion object {
+        fun build(orgId: String, epoch: Int, material: ByteArray, recipients: List<BoxPub>, scope: String = GrantScope.ORG): KeyGrant {
+            val g = KeyGrant(orgId, epoch, emptyList(), scope)
+            val s = MultiBox.seal(recipients, material, g.aad())
+            return g.copy(boxes = s.boxes.map { it.b64() }.shuffled(), ct = s.ct.b64())
+        }
+    }
+}
 
 object GrantScope {
     const val ORG = "org"

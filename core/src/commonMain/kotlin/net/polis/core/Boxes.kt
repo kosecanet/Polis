@@ -13,6 +13,47 @@ object SecretBox {
     }
 }
 
+/**
+ * Compresión del contenido antes de cifrarlo (después ya no se puede: lo cifrado parece aleatorio).
+ * Formato: 0x01 || DEFLATE, o el contenido tal cual si no gana nada (el JSON empieza por '{').
+ */
+object Pack {
+    private const val Z: Byte = 1
+    /** Tope al descomprimir: el cuerpo de una transacción no pasa de 64 KB. */
+    const val MAX = 512 * 1024
+
+    fun z(plain: ByteArray): ByteArray {
+        if (plain.size < 64) return plain
+        val c = byteArrayOf(Z) + deflateBytes(plain)
+        return if (c.size < plain.size) c else plain
+    }
+
+    fun unz(b: ByteArray?): ByteArray? {
+        if (b == null || b.isEmpty() || b[0] != Z) return b
+        return inflateBytes(b.copyOfRange(1, b.size), MAX)
+    }
+}
+
+/**
+ * Un contenido para varios destinatarios: se cifra UNA vez con una clave aleatoria y a cada uno
+ * se le sella solo esa clave (~1,2 KB por destinatario en vez del contenido entero).
+ */
+object MultiBox {
+    class Sealed(val ct: ByteArray, val boxes: List<ByteArray>)
+
+    fun seal(recipients: List<BoxPub>, plaintext: ByteArray, aad: ByteArray): Sealed {
+        val key = Crypto.randomBytes(32)
+        val ct = SecretBox.seal(key, Pack.z(plaintext), aad)
+        return Sealed(ct, recipients.map { SealedBox.seal(it, key) })
+    }
+
+    /** Abre con la primera caja que sea para mí. */
+    fun open(me: BoxKeys, boxes: List<ByteArray>, ct: ByteArray, aad: ByteArray): ByteArray? {
+        val key = boxes.firstNotNullOfOrNull { b -> runCatching { SealedBox.open(me, b) }.getOrNull()?.takeIf { it.size == 32 } } ?: return null
+        return Pack.unz(SecretBox.open(key, ct, aad))
+    }
+}
+
 /** Claves públicas de un destinatario: X25519 (clásica) y ML-KEM-768 (poscuántica). */
 class BoxPub(val x25519: ByteArray, val kem: ByteArray) {
     companion object {

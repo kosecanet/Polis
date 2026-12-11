@@ -33,6 +33,36 @@ import java.security.SecureRandom
 
 actual fun nowMillis(): Long = System.currentTimeMillis()
 
+actual fun deflateBytes(data: ByteArray): ByteArray {
+    val d = java.util.zip.Deflater(java.util.zip.Deflater.BEST_COMPRESSION, true)
+    try {
+        d.setInput(data); d.finish()
+        val out = java.io.ByteArrayOutputStream(data.size / 2 + 64)
+        val buf = ByteArray(8192)
+        while (!d.finished()) { val n = d.deflate(buf); out.write(buf, 0, n) }
+        return out.toByteArray()
+    } finally { d.end() }
+}
+
+actual fun inflateBytes(data: ByteArray, max: Int): ByteArray? {
+    val inf = java.util.zip.Inflater(true)
+    try {
+        // Sin cabecera (nowrap), el Inflater necesita un byte de relleno al final.
+        inf.setInput(data + byteArrayOf(0))
+        val out = java.io.ByteArrayOutputStream(minOf(max, data.size * 3 + 64))
+        val buf = ByteArray(8192)
+        while (!inf.finished()) {
+            val n = inf.inflate(buf)
+            if (n == 0 && (inf.needsInput() || inf.needsDictionary())) return null
+            out.write(buf, 0, n)
+            if (out.size() > max) return null
+        }
+        return out.toByteArray()
+    } catch (e: Exception) {
+        return null
+    } finally { inf.end() }
+}
+
 actual object Crypto {
     private val rng = SecureRandom()
 

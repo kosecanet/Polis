@@ -84,8 +84,7 @@ class MemoEquivalenceTest {
         fun dm(from: Identity, to: Identity, text: String) {
             val inner = DmInner(from.signPub, to.signPub, Crypto.randomBytes(12).hex(), text)
             val signed = encodeJson(DmInner.serializer(), inner.copy(sig = from.sign(inner.signingBytes()), pqSig = from.pqSign(inner.signingBytes()))).utf8()
-            val boxes = listOf(SealedBox.seal(to.boxPubs, signed), SealedBox.seal(from.boxPubs, signed)).map { it.b64() }
-            add(Crypto.ed25519KeyPair(), TxKind.DM, encodeJson(DmTx.serializer(), DmTx(boxes)))
+            add(Crypto.ed25519KeyPair(), TxKind.DM, encodeJson(DmTx.serializer(), DmTx.build(signed, listOf(to.boxPubs, from.boxPubs), emptyList(), Topics.mailboxOf(to.signPub))))
         }
         dm(founder, upgraded, "hola"); check("mensaje directo")
         dm(founder, Identity.create("otra"), "no es para ti"); check("mensaje directo ajeno")

@@ -120,8 +120,8 @@ class SecurityTest {
         // El atacante sella para la fundadora una "clave nueva" de epoch 7 y claves de organización falsas.
         val material = KeyMaterial(f.orgId, fakeBox.private.b64(), fakeBox.public.b64(), mapOf(7 to listOf(fakeKey)),
             orgKemPriv = fakeKem.private.b64(), orgKemPub = fakeKem.public.b64())
-        val box = SealedBox.seal(BoxPub(f.founderBox.public, f.founderKem.public), encodeJson(KeyMaterial.serializer(), material).utf8()).b64()
-        f.sim.add(attacker, TxKind.GRANT, encodeJson(KeyGrant.serializer(), KeyGrant(f.orgId, 7, listOf(box))))
+        val grant = KeyGrant.build(f.orgId, 7, encodeJson(KeyMaterial.serializer(), material).utf8(), listOf(BoxPub(f.founderBox.public, f.founderKem.public)))
+        f.sim.add(attacker, TxKind.GRANT, encodeJson(KeyGrant.serializer(), grant))
         val me = Identity("fundadora", f.founder.private.b64(), f.founder.public.b64(), f.founderBox.private.b64(), f.founderBox.public.b64(),
             kemPriv = f.founderKem.private.b64(), kemPub = f.founderKem.public.b64(),
             orgKeys = mapOf(f.orgId to OrgKeys("", "", mapOf(0 to listOf(f.key0)))))

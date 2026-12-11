@@ -323,20 +323,24 @@ class SecureChannel private constructor(
 
     suspend fun send(message: Wire) = sendLock.withLock {
         val n = nonce(sendCounter++)
-        conn.send(Crypto.aeadEncrypt(sendKey, n, message.encode(), ByteArray(0)))
+        conn.send(Crypto.aeadEncrypt(sendKey, n, Pack.z(message.encode()), ByteArray(0)))
     }
 
     suspend fun receive(): Wire? {
         val frame = conn.receive() ?: return null
         val plain = Crypto.aeadDecrypt(recvKey, nonce(recvCounter++), frame, ByteArray(0))
             ?: throw SecurityException("Trama manipulada")
-        return Wire.decode(plain) ?: throw SecurityException("Mensaje no válido")
+        // Las tramas van comprimidas antes de cifrar (casi todo es base64: se gana ~25 %).
+        val raw = if (plain.isNotEmpty() && plain[0] == 1.toByte()) inflateBytes(plain.copyOfRange(1, plain.size), MAX_MESSAGE) else plain
+        return raw?.let { Wire.decode(it) } ?: throw SecurityException("Mensaje no válido")
     }
 
     fun close() = conn.close()
 
     companion object {
-        const val PROTOCOL = 4
+        /** Tope de un mensaje descomprimido. */
+        const val MAX_MESSAGE = 8 * 1024 * 1024
+        const val PROTOCOL = 5
         private val INFO = "polis-channel-v3-pq".utf8()
 
         private fun nonce(counter: Long): ByteArray {
