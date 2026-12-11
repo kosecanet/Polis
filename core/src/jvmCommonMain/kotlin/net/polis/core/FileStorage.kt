@@ -20,7 +20,10 @@ open class FileStorage(
         }
     }
 
+    /** Registro antiguo en texto (solo se lee). */
     private val txFile = File(dir, "tangle.log")
+    /** Registro comprimido: un miembro gzip por transacción (se puede ir añadiendo y se lee seguido). */
+    private val txZFile = File(dir, "tangle.z")
     private val chunkDir = File(dir, "chunks")
     private val identityFile = File(dir, "identity.bin")
     private val peersFile = File(dir, "peers.txt")
@@ -31,13 +34,37 @@ open class FileStorage(
     }
 
     @Synchronized
-    override fun loadTxs(): List<String> = if (txFile.exists()) txFile.readLines().filter { it.isNotBlank() } else emptyList()
+    override fun loadTxs(): List<String> {
+        val out = ArrayList<String>()
+        if (txFile.exists()) out += txFile.readLines().filter { it.isNotBlank() }
+        if (txZFile.exists()) {
+            // Si el móvil se apagó a mitad de escribir, lo último queda cortado: se lee hasta ahí y
+            // se reescribe el archivo sano (si no, lo que se añadiera detrás quedaría ilegible).
+            val good = ArrayList<String>()
+            val ok = runCatching {
+                java.util.zip.GZIPInputStream(txZFile.inputStream().buffered()).bufferedReader().use { r ->
+                    while (true) { val line = r.readLine() ?: break; if (line.isNotBlank()) good += line }
+                }
+            }.isSuccess
+            out += good
+            if (!ok) {
+                val tmp = File(dir, "tangle.z.tmp")
+                java.util.zip.GZIPOutputStream(java.io.FileOutputStream(tmp)).bufferedWriter().use { w -> good.forEach { w.write(it); w.write("\n") } }
+                tmp.renameTo(txZFile)
+            }
+        }
+        return out
+    }
 
     @Synchronized
-    override fun appendTx(wire: String) = txFile.appendText(wire.replace("\n", "") + "\n")
+    override fun appendTx(wire: String) {
+        java.io.FileOutputStream(txZFile, true).use { f ->
+            java.util.zip.GZIPOutputStream(f).use { it.write((wire.replace("\n", "") + "\n").toByteArray()) }
+        }
+    }
 
     @Synchronized
-    override fun clearTxs() { txFile.delete() }
+    override fun clearTxs() { txFile.delete(); txZFile.delete() }
 
     private fun chunkFile(id: String): File? = if (id.length == 64 && id.all { it in "0123456789abcdef" }) File(chunkDir, id) else null
 

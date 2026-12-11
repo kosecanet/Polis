@@ -69,4 +69,28 @@ class PackTest {
         assertNull(MultiBox.open(members[0], g.boxes.map { it.unb64() }, g.ct.unb64(), g.copy(epoch = 4).aad()))
         assertEquals(35, g.boxes.size)
     }
+
+    @Test
+    fun compressedLogSurvivesACutAtTheEnd() {
+        val dir = kotlin.io.path.createTempDirectory("polis").toFile()
+        try {
+            val st = FileStorage(dir)
+            val lines = List(50) { "tx-$it-" + Crypto.randomBytes(300).b64() }
+            lines.forEach { st.appendTx(it) }
+            assertEquals(lines, FileStorage(dir).loadTxs())
+            val f = java.io.File(dir, "tangle.z")
+            val plain = lines.sumOf { it.length + 1 }
+            assertTrue(f.length() < plain * 0.85, "Comprimido en disco: $plain -> ${f.length()}")
+            // Apagón a mitad de escribir: se pierde solo lo último.
+            java.io.RandomAccessFile(f, "rw").use { it.setLength(f.length() - 20) }
+            val after = FileStorage(dir).loadTxs()
+            assertTrue(after.size >= 49 && after == lines.take(after.size), "Se conserva todo lo anterior al corte")
+            // Lo que se añade después del arreglo se sigue leyendo.
+            val st2 = FileStorage(dir)
+            st2.appendTx("nueva")
+            assertEquals(after + "nueva", FileStorage(dir).loadTxs())
+            st.clearTxs()
+            assertTrue(FileStorage(dir).loadTxs().isEmpty())
+        } finally { dir.deleteRecursively() }
+    }
 }
