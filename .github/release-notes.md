@@ -13,6 +13,14 @@ Versión de pruebas de Polis, firmada con la clave definitiva del proyecto.
 
 La pestaña *Red* muestra los nodos conectados. Si no se encuentran solos, añade a mano la dirección `ip:puerto` que aparece en *Mis direcciones* del otro móvil.
 
+**Novedades 0.13.0 — red preparada para crecer (incompatible con versiones anteriores: actualiza todos los móviles).** Al actualizar se conservan tu identidad, tu @usuario (se vuelve a publicar solo), tus contactos y bloqueos; las organizaciones, votaciones y mensajes de prueba de antes se borran.
+- *Red partida por temas:* cada móvil guarda solo el registro, sus organizaciones y sus buzones de mensajes. Quien no es miembro de una organización no guarda nada de ella; sus miembros se encuentran por un punto de encuentro propio en la DHT.
+- *Registro por cubos:* el registro de @usuarios y #organizaciones se parte en 256 cubos por nombre. Mientras la red es pequeña cada móvil lo guarda entero; si crece, cada uno custodia una parte y pide al momento los cubos que necesita.
+- *Más privacidad al conectar:* los móviles se autentican con una clave del dispositivo, no con la de tu @usuario.
+- *Más pequeño:* todo se comprime antes de cifrarse; los mensajes directos ocupan la mitad y los repartos de claves cinco veces menos. Arreglado: en organizaciones de más de ~10 miembros los repartos de claves no cabían en una transacción. El tangle se guarda comprimido.
+- *Limpieza:* los mensajes directos de otros que pasan por tu buzón se borran al mes (los tuyos no).
+- *Nodo archivo* (pestaña Red): un móvil enchufado puede guardar todo para servirlo a quien llegue después.
+
 **Novedades 0.12.1:** el logo nuevo también dentro de la app (barra superior, bienvenida, registro y bloqueo). Compatible con 0.12.0: se instala encima.
 
 **Novedades 0.12.0:** voto secreto poscuántico y firmas poscuánticas. *Voto secreto:* ahora funciona por mezcla de claves. Al convocar se fija un plazo de inscripción (las apps del censo se inscriben solas) y se eligen hasta 5 mezcladores, que barajan las claves de voto; nadie puede saber qué vota cada persona mientras al menos uno de ellos no revele cómo barajó. Cada votante comprueba que su clave está en la lista final y puede denunciarlo si falta. Las votaciones secretas de versiones anteriores dejan de contarse. *Firmas:* Todo lo que firma tu identidad (registro, acciones en organizaciones, solicitudes y mensajes) lleva ahora dos firmas: Ed25519 y ML-DSA-44 (FIPS 204). Las identidades existentes se actualizan solas al abrir la app. Aunque en el futuro un ordenador cuántico rompiera Ed25519, nadie podría hacerse pasar por ti ni colar acciones falsas con fecha antigua. Las organizaciones nuevas protegen también sus cambios de tipo y la disolución. Ver el estado en *Seguridad → Firmas*.
