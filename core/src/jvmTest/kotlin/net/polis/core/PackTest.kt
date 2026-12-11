@@ -75,7 +75,7 @@ class PackTest {
         val dir = kotlin.io.path.createTempDirectory("polis").toFile()
         try {
             val st = FileStorage(dir)
-            val lines = List(50) { "tx-$it-" + Crypto.randomBytes(300).b64() }
+            val lines = List(50) { "tx-$it-" + Crypto.randomBytes(3000).b64() }
             lines.forEach { st.appendTx(it) }
             assertEquals(lines, FileStorage(dir).loadTxs())
             val f = java.io.File(dir, "tangle.z")
