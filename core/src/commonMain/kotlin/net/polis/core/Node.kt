@@ -1372,15 +1372,18 @@ class PolisNode(
 
     // ------------------------------------------------------------------ estado
 
+    /** Caché de descifrados y verificaciones entre recálculos (solo se usa bajo [recomputeLock]). */
+    private val memo = CryptoMemo()
+
     private suspend fun recompute() = recomputeLock.withLock {
         val (snapshot, ordered, me) = mutex.withLock { Triple(version, tangle.ordered(), identity) }
         if (snapshot == appliedVersion) return@withLock
         val count = ordered.size
         val (reg, orgs) = withContext(Dispatchers.Default) {
-            val reg = StateBuilder.registry(ordered)
+            val reg = StateBuilder.registry(ordered, memo)
             if (me == null) return@withContext reg to emptyMap<String, OrgView>()
-            val candidates = StateBuilder.collectKeys(ordered, me, reg)
-            reg to candidates.keys.mapNotNull { id -> StateBuilder.org(ordered, reg, id, candidates[id])?.let { id to it } }.toMap()
+            val candidates = StateBuilder.collectKeys(ordered, me, reg, memo)
+            reg to candidates.keys.mapNotNull { id -> StateBuilder.org(ordered, reg, id, candidates[id], memo)?.let { id to it } }.toMap()
         }
         val updatedIdentity = mutex.withLock {
             val id = identity
@@ -1407,7 +1410,7 @@ class PolisNode(
         }
         val pending = updatedIdentity?.requested.orEmpty().filterKeys { orgs[it]?.isMember(updatedIdentity!!.signPub) != true }
         val conversations = updatedIdentity?.let { id ->
-            withContext(Dispatchers.Default) { DirectMessages.conversations(ordered, id, reg, orgs.values) }
+            withContext(Dispatchers.Default) { DirectMessages.conversations(ordered, id, reg, orgs.values, memo) }
         }.orEmpty()
         _state.update {
             it.copy(ready = true, identity = updatedIdentity, registry = reg, orgs = orgs, pendingRequests = pending,

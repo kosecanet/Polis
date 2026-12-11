@@ -81,6 +81,21 @@ class ScaleBenchmark {
         line("[$label] txs=${txs.size} disco=${bytes / 1024} KB · media=${bytes / txs.size} B/tx · orgs del usuario=${orgs.size}")
         line("[$label] recálculo completo: orden=${tOrder} ms · registro=${tReg} ms · claves=${tKeys} ms · organizaciones=${tOrgs} ms · mensajes directos=${tDm} ms · TOTAL=${tOrder + tReg + tKeys + tOrgs + tDm} ms")
         line("[$label] validar al recibir: ${"%.2f".format(tValid / 500.0)} ms/tx")
+        // Con la caché criptográfica llena (lo normal cuando llega algo nuevo): se recalcula sin repetir descifrados ni firmas.
+        val memo = CryptoMemo()
+        fun pipeline(): Long {
+            val t0 = System.nanoTime()
+            val o = tangle.ordered()
+            val r = StateBuilder.registry(o, memo)
+            val k = StateBuilder.collectKeys(o, me.id, r, memo)
+            val v = k.keys.mapNotNull { StateBuilder.org(o, r, it, k[it], memo) }
+            DirectMessages.conversations(o, me.id, r, v, memo)
+            return (System.nanoTime() - t0) / 1_000_000
+        }
+        val cold = pipeline()
+        pipeline()
+        val warm = pipeline()
+        line("[$label] con caché: primer recálculo=${cold} ms · siguientes=${warm} ms · entradas en caché=${memo.size}")
     }
 
     @Test

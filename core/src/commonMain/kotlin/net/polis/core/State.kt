@@ -37,7 +37,36 @@ data class OrgSummary(
  * registro (está entre sus antecesores): así, aunque un ordenador cuántico rompiera Ed25519, no se
  * podrían colar acciones falsas ni siquiera con fecha antigua.
  */
-class PqCheck(private val ordered: List<Pair<String, Tx>>, private val registry: Registry) {
+/**
+ * Caché de resultados criptográficos puros (abrir cajas selladas, descifrar, verificar firmas).
+ * La misma transacción con las mismas claves da siempre lo mismo: guardarlo no cambia el estado
+ * calculado, solo evita repetir el trabajo en cada recálculo. Cada entrada recuerda de qué claves
+ * depende y se vuelve a calcular si cambian. Un solo hilo a la vez (el nodo recalcula bajo cerrojo).
+ */
+class CryptoMemo(private val maxEntries: Int = 200_000) {
+    private val map = HashMap<String, Any>()
+    private object Absent
+
+    fun peek(key: String): Any? = map[key]?.takeIf { it !== Absent }
+
+    fun put(key: String, value: Any?) {
+        if (map.size >= maxEntries) map.clear()
+        map[key] = value ?: Absent
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun <T> get(key: String, compute: () -> T): T {
+        if (key in map) return peek(key) as T
+        return compute().also { put(key, it) }
+    }
+
+    val size: Int get() = map.size
+}
+
+/** Mensaje de organización ya descifrado y comprobado (sin las firmas, que ocupan mucho). */
+class DecodedMsg(val inner: InnerMsg, val keyUsed: String, val edOk: Boolean, val pqFor: String, val pqSigOk: Boolean)
+
+class PqCheck(private val ordered: List<Pair<String, Tx>>, private val registry: Registry, private val memo: CryptoMemo = CryptoMemo()) {
     private val byId by lazy { ordered.toMap() }
     private val ancestors = HashMap<String, Set<String>>()
 
@@ -54,8 +83,25 @@ class PqCheck(private val ordered: List<Pair<String, Tx>>, private val registry:
     fun ok(who: String, message: ByteArray, pqSig: String, txId: String): Boolean {
         val u = registry.users[who] ?: return true
         if (u.pqPub.isEmpty()) return true
-        if (pqSig.isNotEmpty() && runCatching { Crypto.mldsaVerify(u.pqPub.unb64(), message, pqSig.unb64()) }.getOrDefault(false)) return true
-        return txId in ancestorsOf(u.pqTx)
+        val sigOk = pqSig.isNotEmpty() && memo.get("pq|$txId|$who|${u.pqTx}") {
+            runCatching { Crypto.mldsaVerify(u.pqPub.unb64(), message, pqSig.unb64()) }.getOrDefault(false)
+        }
+        return sigOk || txId in ancestorsOf(u.pqTx)
+    }
+
+    /** Igual que [ok], con la verificación ML-DSA ya hecha ([pqSigOk], contra la clave registrada en [pqFor]). */
+    fun okPrecomputed(who: String, pqFor: String, pqSigOk: Boolean, txId: String): Boolean? {
+        val u = registry.users[who] ?: return true
+        if (u.pqPub.isEmpty()) return true
+        if (u.pqTx != pqFor) return null // la clave registrada ha cambiado: hay que volver a verificar
+        return pqSigOk || txId in ancestorsOf(u.pqTx)
+    }
+
+    /** Transacción de registro de la clave ML-DSA de [who] ("" si no tiene) y la verificación de [pqSig] con ella. */
+    fun verifyNow(who: String, message: ByteArray, pqSig: String): Pair<String, Boolean> {
+        val u = registry.users[who] ?: return "" to false
+        if (u.pqPub.isEmpty() || pqSig.isEmpty()) return u.pqTx to false
+        return u.pqTx to runCatching { Crypto.mldsaVerify(u.pqPub.unb64(), message, pqSig.unb64()) }.getOrDefault(false)
     }
 }
 
@@ -220,7 +266,7 @@ object StateBuilder {
     private const val MAX_ROLES = 50
     private const val MAX_ATTACHMENTS = 5
 
-    fun registry(ordered: List<Pair<String, Tx>>): Registry {
+    fun registry(ordered: List<Pair<String, Tx>>, memo: CryptoMemo = CryptoMemo()): Registry {
         val users = LinkedHashMap<String, UserView>()
         val handles = LinkedHashMap<String, MutableList<String>>()
         val orgs = LinkedHashMap<String, OrgSummary>()
@@ -266,7 +312,7 @@ object StateBuilder {
                     val pqKey = existing?.pqPub?.takeIf { it.isNotEmpty() } ?: body.pqPub
                     if (pqKey.isNotEmpty()) {
                         if (body.pqPub != pqKey) continue
-                        val pqOk = runCatching { Crypto.mldsaVerify(pqKey.unb64(), body.pqBytes(tx.author), body.pqSig.unb64()) }.getOrDefault(false)
+                        val pqOk = memo.get("user|$id|${Crypto.sha256(pqKey.utf8()).hex()}") { runCatching { Crypto.mldsaVerify(pqKey.unb64(), body.pqBytes(tx.author), body.pqSig.unb64()) }.getOrDefault(false) }
                         if (!pqOk) continue
                     }
                     val policy = (existing?.addPolicy.orEmpty() + (tx.time to body.allowAdd)).sortedBy { it.first }.takeLast(50)
@@ -315,16 +361,19 @@ object StateBuilder {
      * Claves candidatas recibidas en repartos. Pueden ser falsas (cualquiera puede sellar una caja
      * para cualquiera): [org] solo usa las que coinciden con un compromiso legítimo.
      */
-    fun collectKeys(ordered: List<Pair<String, Tx>>, me: Identity, registry: Registry): Map<String, OrgKeys> {
+    fun collectKeys(ordered: List<Pair<String, Tx>>, me: Identity, registry: Registry, memo: CryptoMemo = CryptoMemo()): Map<String, OrgKeys> {
         val result = HashMap<String, OrgKeys>(me.orgKeys)
         val box = me.boxKeys
-        for ((_, tx) in ordered) {
+        for ((txId, tx) in ordered) {
             if (tx.kind != TxKind.GRANT) continue
             val g = decodeOrNull(KeyGrant.serializer(), tx.body) ?: continue
             // Como mucho una caja por reparto y un número acotado de claves por caja.
-            val km = g.boxes.take(500).firstNotNullOfOrNull { b ->
-                runCatching { SealedBox.open(box, b.unb64()) }.getOrNull()
-                    ?.let { decodeOrNull(KeyMaterial.serializer(), it.decodeToString()) }
+            // (Abrir cajas es caro: el resultado solo depende de la transacción y de mis claves.)
+            val km: KeyMaterial = memo.get("grant|$txId|${me.boxPub}") {
+                g.boxes.take(500).firstNotNullOfOrNull { b ->
+                    runCatching { SealedBox.open(box, b.unb64()) }.getOrNull()
+                        ?.let { decodeOrNull(KeyMaterial.serializer(), it.decodeToString()) }
+                }
             } ?: continue
             if (km.orgId != g.orgId || km.scope != g.scope) continue
             if (km.keys.size > 256 || km.keys.values.any { it.size > 4 }) continue
@@ -368,11 +417,11 @@ object StateBuilder {
      * Como los compromisos nuevos viajan cifrados con claves anteriores, se itera hasta que no
      * aparecen más.
      */
-    fun org(ordered: List<Pair<String, Tx>>, registry: Registry, orgId: String, keys: OrgKeys?): OrgView? {
+    fun org(ordered: List<Pair<String, Tx>>, registry: Registry, orgId: String, keys: OrgKeys?, memo: CryptoMemo = CryptoMemo()): OrgView? {
         val summary = registry.orgs[orgId] ?: return null
         var commits = Commits(mapOf(0 to setOf(summary.keyCommit)), emptyMap())
         repeat(32) {
-            val (view, found) = foldOnce(ordered, registry, summary, keys, commits)
+            val (view, found) = foldOnce(ordered, registry, summary, keys, commits, memo)
             if (found.org == commits.org && found.finance == commits.finance) return view
             commits = found
         }
@@ -381,6 +430,7 @@ object StateBuilder {
 
     private fun foldOnce(
         ordered: List<Pair<String, Tx>>, registry: Registry, summary: OrgSummary, keys: OrgKeys?, commits: Commits,
+        memo: CryptoMemo,
     ): Pair<OrgView?, Commits> {
         val orgId = summary.orgId
         val founderTx = ordered.firstOrNull { it.first == summary.txId }?.second ?: return null to commits
@@ -418,17 +468,28 @@ object StateBuilder {
         val finCommits = commits.finance.mapValues { it.value.toMutableSet() }.toMutableMap()
         val wanted = HashSet<String>()
         var access = summary.initialAccess
-        val pq = PqCheck(ordered, registry)
+        val pq = PqCheck(ordered, registry, memo)
         val awaiting = LinkedHashSet<String>()
         /** Expulsados por otros: no pueden volver a entrar solos en una organización pública. */
         val expelled = HashSet<String>()
+        /** Mensajes de cada debate: se acumulan aquí (copiar la lista en cada mensaje sería cuadrático). */
+        val postsAcc = HashMap<String, ArrayList<PostView>>()
+        // Mientras se recorre, votos, papeletas, inscripciones y denuncias son mapas mutables (se congelan al final).
+        fun <K, V> Map<K, V>.putM(k: K, v: V) { (this as MutableMap<K, V>)[k] = v }
+        fun <T> Set<T>.addM(v: T) { (this as MutableSet<T>).add(v) }
 
         fun view() = OrgView(
             orgId, summary.display, summary.orgBoxPub, description, founder, roles, members,
-            debates.values.toList(), joins.values.toList(), validKeys.keys.maxOrNull() ?: 0,
+            debates.values.map { d -> d.copy(posts = postsAcc[d.id]?.toList() ?: emptyList()) }, joins.values.toList(), validKeys.keys.maxOrNull() ?: 0,
             color, logo, polls.values.toList(), ledger.values.toList(),
             financeAccess.mapValues { it.value.toSet() }, validKeys, validFinance, validBoxPriv, validKemPriv, summary.orgKemPub, wanted,
             access = access, awaitingKeys = awaiting.toSet(),
+        )
+
+        /** Vista mínima para comprobar permisos: comparte cargos y miembros, sin copiar listas. */
+        fun permView() = OrgView(
+            orgId, summary.display, summary.orgBoxPub, description, founder, roles, members,
+            emptyList(), emptyList(), 0, color, logo,
         )
 
         fun openOrgMsg(tx: Tx): Pair<OrgMsg, ByteArray>? {
@@ -437,6 +498,30 @@ object StateBuilder {
             val ct = runCatching { msg.ct.unb64() }.getOrNull() ?: return null
             val plain = epochKeys[msg.epoch].orEmpty().firstNotNullOfOrNull { SecretBox.open(it, ct, orgId.utf8()) } ?: return null
             return msg to plain
+        }
+
+        /**
+         * Mensaje descifrado y con firmas comprobadas, usando la caché si sigue valiendo: la clave con la
+         * que se descifró sigue siendo válida y la clave ML-DSA registrada del autor es la misma.
+         */
+        fun decodeMsg(id: String, tx: Tx, msg: OrgMsg): Pair<InnerMsg, Boolean>? {
+            val valid = validKeys[msg.epoch].orEmpty()
+            val cached = memo.peek("msg|$id") as? DecodedMsg
+            if (cached != null && cached.keyUsed in valid) {
+                val pqOk = pq.okPrecomputed(cached.inner.identity, cached.pqFor, cached.pqSigOk, id)
+                if (pqOk != null) return cached.inner to (cached.edOk && pqOk)
+            }
+            val ct = runCatching { msg.ct.unb64() }.getOrNull() ?: return null
+            var used = ""
+            val plain = valid.firstNotNullOfOrNull { k -> SecretBox.open(k.unb64(), ct, orgId.utf8())?.also { used = k } } ?: return null
+            val inner = decodeOrNull(InnerMsg.serializer(), plain.decodeToString()) ?: return null
+            val signed = InnerMsg.signingBytes(orgId, tx.author, inner.action)
+            val edOk = runCatching { Crypto.ed25519Verify(inner.identity.unb64(), signed, inner.sig.unb64()) }.getOrDefault(false)
+            val (pqFor, pqSigOk) = pq.verifyNow(inner.identity, signed, inner.pqSig)
+            val stripped = inner.copy(sig = "", pqSig = "")
+            memo.put("msg|$id", DecodedMsg(stripped, used, edOk, pqFor, pqSigOk))
+            val pqOk = pq.okPrecomputed(inner.identity, pqFor, pqSigOk, id) ?: false
+            return stripped to (edOk && pqOk)
         }
 
         for ((id, tx) in ordered) {
@@ -451,7 +536,9 @@ object StateBuilder {
                     val jr = decodeOrNull(JoinRequest.serializer(), tx.body) ?: continue
                     if (jr.orgId != orgId) continue
                     val orgBox = BoxKeys(KeyPair(validBoxPriv.unb64(), summary.orgBoxPub.unb64()), validKemPriv.unb64(), summary.orgKemPub.unb64())
-                    val raw = runCatching { SealedBox.open(orgBox, jr.sealed.unb64()) }.getOrNull() ?: continue
+                    val raw: ByteArray = memo.get("join|$id|${Crypto.sha256(validBoxPriv.utf8()).hex()}") {
+                        runCatching { SealedBox.open(orgBox, jr.sealed.unb64()) }.getOrNull()
+                    } ?: continue
                     val inner = decodeOrNull(JoinInner.serializer(), raw.decodeToString()) ?: continue
                     if (inner.pseudonym != tx.author || inner.note.length > 500) continue
                     if (BoxPub.of(inner.boxPub, inner.kemPub) == null) continue
@@ -481,20 +568,19 @@ object StateBuilder {
                     val keyHash = ballot.keyHash
                     // Solo claves de la lista final, una papeleta por clave, con firma ML-DSA de esa clave.
                     if (keyHash !in finalKeys || keyHash in poll.ballots || !validChoices(ballot.choices, poll)) continue
-                    val ok = runCatching {
-                        Crypto.mldsaVerify(ballot.votePub.unb64(), SecretBallot.message(orgId, poll.id, ballot.choices), ballot.sig.unb64())
-                    }.getOrDefault(false)
+                    val ok = memo.get("ballot|$id|${poll.id}") {
+                        runCatching {
+                            Crypto.mldsaVerify(ballot.votePub.unb64(), SecretBallot.message(orgId, poll.id, ballot.choices), ballot.sig.unb64())
+                        }.getOrDefault(false)
+                    }
                     if (!ok) continue
-                    polls[poll.id] = poll.copy(ballots = poll.ballots + (keyHash to ballot.choices))
+                    poll.ballots.putM(keyHash, ballot.choices)
                 }
 
                 TxKind.MSG -> {
-                    val (msg, plain) = openOrgMsg(tx) ?: continue
-                    val inner = decodeOrNull(InnerMsg.serializer(), plain.decodeToString()) ?: continue
-                    val signed = InnerMsg.signingBytes(orgId, tx.author, inner.action)
-                    val sigOk = runCatching {
-                        Crypto.ed25519Verify(inner.identity.unb64(), signed, inner.sig.unb64())
-                    }.getOrDefault(false) && pq.ok(inner.identity, signed, inner.pqSig, id)
+                    val msg = decodeOrNull(OrgMsg.serializer(), tx.body) ?: continue
+                    if (msg.orgId != orgId || msg.chunks.size > maxChunks(MAX_ATTACHMENTS)) continue
+                    val (inner, sigOk) = decodeMsg(id, tx, msg) ?: continue
                     if (!sigOk) continue
                     // Un seudónimo pertenece siempre a la misma identidad.
                     val bound = bindings[tx.author]
@@ -516,7 +602,7 @@ object StateBuilder {
                     }
                     if (actor !in members) continue
                     bindings[tx.author] = actor
-                    val cur = view()
+                    val cur = permView()
                     val myRank = cur.rankOf(actor)
                     val isAdmin = cur.isAdmin(actor)
 
@@ -595,7 +681,7 @@ object StateBuilder {
                             if (d.closed || !cur.can(actor, Perm.POST)) continue
                             if (action.files.size > MAX_ATTACHMENTS || action.files.any { !validFile(it, msg.chunks) }) continue
                             action.files.forEach { wanted += it.chunks }
-                            debates[action.debateId] = d.copy(posts = d.posts + PostView(id, actor, registry.handleOf(actor), tx.time, action.text.take(10_000), action.files))
+                            postsAcc.getOrPut(action.debateId) { ArrayList() } += PostView(id, actor, registry.handleOf(actor), tx.time, action.text.take(10_000), action.files)
                         }
                         is OrgAction.SetAppearance -> {
                             if (!isAdmin || !COLOR.matches(action.color)) continue
@@ -620,9 +706,10 @@ object StateBuilder {
                                 action.pollId, action.title.take(200), action.description.take(4000),
                                 action.options.map { it.take(200) }, action.maxChoices, action.secret, action.closesAt,
                                 action.minRank, actor, registry.handleOf(actor), tx.time, false,
-                                emptyMap(), emptyMap(), List(action.options.size) { 0 },
+                                LinkedHashMap(), LinkedHashMap(), List(action.options.size) { 0 },
                                 census = census, mixers = if (action.secret) action.mixers else emptyList(),
                                 registerUntil = if (action.secret) action.registerUntil else 0,
+                                registrations = LinkedHashMap(), complaints = LinkedHashSet(),
                             )
                         }
                         is OrgAction.VoteRegister -> {
@@ -630,7 +717,7 @@ object StateBuilder {
                             if (!poll.secret || actor !in poll.census || tx.time > poll.registerUntil || poll.mixOutputs.isNotEmpty()) continue
                             if (action.onion.length > 16_000) continue
                             // Se puede rehacer la inscripción mientras dura el plazo: vale la última.
-                            polls[poll.id] = poll.copy(registrations = poll.registrations + (actor to action.onion))
+                            poll.registrations.putM(actor, action.onion)
                         }
                         is OrgAction.MixPart -> {
                             val poll = polls[action.pollId] ?: continue
@@ -658,14 +745,14 @@ object StateBuilder {
                         is OrgAction.KeyMissing -> {
                             val poll = polls[action.pollId] ?: continue
                             if (!poll.secret || poll.finalKeys == null || actor !in poll.registrations) continue
-                            polls[poll.id] = poll.copy(complaints = poll.complaints + actor)
+                            poll.complaints.addM(actor)
                         }
                         is OrgAction.Vote -> {
                             val poll = polls[action.pollId] ?: continue
                             if (poll.secret || poll.closedManually || tx.time > poll.closesAt) continue
                             if (!cur.can(actor, Perm.VOTE) || myRank < poll.minRank) continue
                             if (!validChoices(action.choices, poll)) continue
-                            polls[poll.id] = poll.copy(votes = poll.votes + (actor to action.choices))
+                            poll.votes.putM(actor, action.choices)
                         }
                         is OrgAction.ClosePoll -> {
                             val poll = polls[action.pollId] ?: continue
@@ -709,7 +796,9 @@ object StateBuilder {
             }
             val tallies = MutableList(p.options.size) { 0 }
             source.forEach { cs -> cs.forEach { tallies[it]++ } }
-            polls[pid] = p.copy(tallies = tallies)
+            // Se congelan los mapas que se iban llenando.
+            polls[pid] = p.copy(tallies = tallies, votes = p.votes.toMap(), ballots = p.ballots.toMap(),
+                registrations = p.registrations.toMap(), complaints = p.complaints.toSet())
         }
         val found = Commits(orgCommits.mapValues { it.value.toSet() }, finCommits.mapValues { it.value.toSet() })
         return (if (founder == null) null else view()) to found
@@ -740,22 +829,27 @@ object DirectMessages {
     const val MAX_FILES = 5
 
     /** Abre los mensajes directos dirigidos a mí o enviados por mí, comprobando la firma del remitente. */
-    fun conversations(ordered: List<Pair<String, Tx>>, me: Identity, registry: Registry, orgs: Collection<OrgView>): List<ConversationView> {
+    fun conversations(
+        ordered: List<Pair<String, Tx>>, me: Identity, registry: Registry, orgs: Collection<OrgView>, memo: CryptoMemo = CryptoMemo(),
+    ): List<ConversationView> {
         val box = me.boxKeys
         val byPeer = LinkedHashMap<String, LinkedHashMap<String, DmView>>()
-        val pq = PqCheck(ordered, registry)
+        val pq = PqCheck(ordered, registry, memo)
         for ((txId, tx) in ordered) {
             if (tx.kind != TxKind.DM) continue
             val dm = decodeOrNull(DmTx.serializer(), tx.body) ?: continue
             if (dm.boxes.size > 2 || dm.chunks.size > 5 * 161) continue
-            val inner = dm.boxes.firstNotNullOfOrNull { b ->
-                runCatching { SealedBox.open(box, b.unb64()) }.getOrNull()?.let { decodeOrNull(DmInner.serializer(), it.decodeToString()) }
+            // Abrir cajas es caro y solo depende de la transacción y de mis claves (la mayoría no son para mí).
+            val inner: DmInner = memo.get("dm|$txId|${me.boxPub}") {
+                dm.boxes.firstNotNullOfOrNull { b ->
+                    runCatching { SealedBox.open(box, b.unb64()) }.getOrNull()?.let { decodeOrNull(DmInner.serializer(), it.decodeToString()) }
+                }
             } ?: continue
             if (inner.from != me.signPub && inner.to != me.signPub) continue
             if (inner.text.length > MAX_TEXT || inner.files.size > MAX_FILES || inner.id.length > 64) continue
             if (inner.files.any { !StateBuilder.validFile(it, dm.chunks) }) continue
-            val ok = runCatching { Crypto.ed25519Verify(inner.from.unb64(), inner.signingBytes(), inner.sig.unb64()) }.getOrDefault(false) &&
-                pq.ok(inner.from, inner.signingBytes(), inner.pqSig, txId)
+            val edOk: Boolean = memo.get("dmsig|$txId") { runCatching { Crypto.ed25519Verify(inner.from.unb64(), inner.signingBytes(), inner.sig.unb64()) }.getOrDefault(false) }
+            val ok = edOk && pq.ok(inner.from, inner.signingBytes(), inner.pqSig, txId)
             if (!ok) continue
             val mine = inner.from == me.signPub
             val peer = if (mine) inner.to else inner.from
