@@ -21,7 +21,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Fingerprint
-import androidx.compose.material.icons.filled.HowToVote
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -204,7 +203,7 @@ fun LockScreen(ui: Ui, lock: LockState) {
         Modifier.fillMaxSize().background(Color.White).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
     ) {
-        Icon(Icons.Filled.HowToVote, null, Modifier.size(56.dp), tint = Ink)
+        Icon(ui.platform.logo, null, Modifier.size(56.dp), tint = Ink)
         Spacer(Modifier.height(8.dp))
         Text("Polis está bloqueado", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
         Text("@${ui.st.identity?.handle}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

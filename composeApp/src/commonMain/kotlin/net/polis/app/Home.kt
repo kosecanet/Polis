@@ -21,7 +21,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.HowToVote
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -86,7 +85,7 @@ fun OnboardingScreen(ui: Ui) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Spacer(Modifier.heightIn(min = 24.dp))
-            Icon(Icons.Filled.HowToVote, null, Modifier.size(56.dp), tint = Ink)
+            Icon(ui.platform.logo, null, Modifier.size(56.dp), tint = Ink)
             Text("Polis", style = MaterialTheme.typography.displayMedium, fontWeight = FontWeight.Bold)
             Text("Organízate sin servidores. Todo viaja cifrado de móvil a móvil.", style = MaterialTheme.typography.bodyLarge)
             OutlinedTextField(
@@ -116,7 +115,7 @@ fun RegisteringScreen(ui: Ui) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Spacer(Modifier.heightIn(min = 24.dp))
-            Icon(Icons.Filled.HowToVote, null, Modifier.size(56.dp), tint = Ink)
+            Icon(ui.platform.logo, null, Modifier.size(56.dp), tint = Ink)
             Text("@${st.identity?.handle}", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             if (st.handleTaken) {
                 Text("Ese @usuario ya lo tiene otra persona en la red. Elige otro.", color = MaterialTheme.colorScheme.error)
@@ -188,7 +187,7 @@ fun MainScreen(ui: Ui, screen: Screen) {
         topBar = {
             TopAppBar(
                 title = { Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.HowToVote, null, Modifier.size(26.dp))
+                    Icon(ui.platform.logo, null, Modifier.size(26.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Polis", fontWeight = FontWeight.Bold)
                 } },

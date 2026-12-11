@@ -306,6 +306,8 @@ class MainActivity : FragmentActivity(), PlatformActions {
 
     override fun decodeImage(bytes: ByteArray): ImageBitmap? = decodeBitmap(bytes, 1600)?.asImageBitmap()
 
+    override val logo: ImageBitmap by lazy { BitmapFactory.decodeResource(resources, R.drawable.polis_logo).asImageBitmap() }
+
     override fun formatTime(millis: Long): String = timeFormat.format(Date(millis))
     override fun today(): String = dateFormat.format(Date())
 

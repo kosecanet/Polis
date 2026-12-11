@@ -105,6 +105,8 @@ interface PlatformActions {
     fun copyText(text: String)
     fun shareText(text: String)
     fun decodeImage(bytes: ByteArray): ImageBitmap?
+    /** Símbolo de Polis (silueta blanca sobre transparente: se tiñe con el color que haga falta). */
+    val logo: ImageBitmap
     fun formatTime(millis: Long): String
     fun today(): String
     val lockState: StateFlow<LockState>
