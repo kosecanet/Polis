@@ -22,6 +22,10 @@ jobs:
         env:
           POLIS_REAL_DHT: "1"
         run: ./gradlew --no-daemon :core:jvmTest --rerun --tests '*RealDhtTest' -i | grep -E "DHT:|PASSED|FAILED" || true
+      - name: Medición de escala (informativa)
+        env:
+          POLIS_BENCH: "1"
+        run: ./gradlew --no-daemon :core:jvmTest --rerun --tests '*ScaleBenchmark' -i | grep -E "BENCH:" || true
       - name: Repetir tests de red (detectar fallos intermitentes)
         run: for i in 1 2 3 4 5; do ./gradlew --no-daemon -q :core:jvmTest --rerun --tests '*NodeIntegrationTest' --tests '*TorPathTest' || exit 1; done
       - name: Compilar APK
