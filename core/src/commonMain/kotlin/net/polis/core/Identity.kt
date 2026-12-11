@@ -92,6 +92,14 @@ data class Identity(
     val net: Int = 0,
     /** Temas a los que se suscribe además de los que se deducen del estado (p. ej. al ser añadido a una organización). */
     val subs: Set<String> = emptySet(),
+    /** @usuario de la gente con la que hablo (para saber en qué cubo del registro buscar su ficha). */
+    val peerHandles: Map<String, String> = emptyMap(),
+    /** Nombre de mis organizaciones (para saber en qué cubo está su registro). */
+    val orgNames: Map<String, String> = emptyMap(),
+    /** Cubos del registro que custodia este móvil (todos mientras la red es pequeña). */
+    val custody: Int = Topics.REG_BUCKETS,
+    /** Nodo archivo: guarda todo (registro entero, organizaciones públicas, mensajes por entregar, archivos). */
+    val archive: Boolean = false,
 ) {
     val boxKeyPair: KeyPair get() = KeyPair(boxPriv.unb64(), boxPub.unb64())
     val boxKeys: BoxKeys get() = BoxKeys(boxKeyPair, kemPriv.unb64(), kemPub.unb64())
@@ -125,6 +133,7 @@ data class Identity(
         registered = false,
         pseudonyms = emptyMap(), orgKeys = emptyMap(), requested = emptyMap(), requestedTokens = emptyMap(),
         pollKeys = emptyMap(), invites = emptyMap(), dmRead = emptyMap(), orgPq = emptyMap(), subs = emptySet(),
+        orgNames = emptyMap(), custody = Topics.REG_BUCKETS,
     )
 
     val nodeKeyPair: KeyPair get() = KeyPair(nodePriv.unb64(), nodePub.unb64())

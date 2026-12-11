@@ -38,6 +38,32 @@ class Tangle(
 
     fun topic(id: String): String? = topics[id]
 
+    /** Puntas de varios temas de una pasada. */
+    fun tipsByTopic(wanted: Set<String>): Map<String, List<String>> {
+        val out = HashMap<String, MutableList<String>>()
+        for (id in txs.keys) {
+            if (!children[id].isNullOrEmpty()) continue
+            val t = topics[id] ?: continue
+            if (t in wanted) out.getOrPut(t) { ArrayList() } += id
+        }
+        return out
+    }
+
+    /**
+     * Quita transacciones (limpieza). Solo debe usarse con temas enteros o con transacciones sin hijos
+     * (mensajes directos, que no enlazan con nada): si no, lo que cuelga de ellas quedaría huérfano.
+     */
+    fun remove(ids: Collection<String>) {
+        val gone = ids.toHashSet()
+        for (id in gone) {
+            val tx = txs.remove(id) ?: continue
+            topics.remove(id)
+            children.remove(id)
+            for (p in tx.parents) children[p]?.remove(id)
+        }
+        pending.keys.removeAll { it in gone }
+    }
+
     /** Número de transacciones guardadas de un tema. */
     fun count(topic: String): Int = topics.values.count { it == topic }
 
@@ -100,7 +126,7 @@ class Tangle(
      */
     fun ordered(): List<Pair<String, Tx>> {
         val indegree = HashMap<String, Int>()
-        for ((id, tx) in txs) indegree[id] = tx.parents.size
+        for ((id, tx) in txs) indegree[id] = tx.parents.count { it in txs }
         // Frontera ordenada de mayor a menor: el siguiente es siempre el último.
         val ready = ArrayList<Pair<Long, String>>()
         val cmp = compareByDescending<Pair<Long, String>> { it.first }.thenByDescending { it.second }

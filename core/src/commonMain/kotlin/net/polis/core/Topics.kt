@@ -4,15 +4,31 @@ package net.polis.core
  * Temas: la red está partida. Cada transacción pertenece a un solo tema, que se deduce de lo que
  * lleva en abierto, y solo enlaza con transacciones de su mismo tema. Cada móvil guarda y reenvía
  * únicamente los temas a los que está suscrito:
- *  - el registro de @usuarios y #organizaciones (todos, de momento);
+ *  - el registro de @usuarios y #organizaciones, partido en [REG_BUCKETS] cubos por el resumen del
+ *    nombre: todos los registros de un mismo nombre caen en el mismo cubo, así que para saber si
+ *    un nombre está libre basta con ese cubo. Mientras la red es pequeña cada móvil guarda todos;
+ *    cuando crece, cada uno custodia una parte y los que necesita (ver [PolisNode]);
  *  - cada organización de la que es miembro o a la que ha pedido entrar;
  *  - su buzón de mensajes directos (uno de 65.536, compartido con otros usuarios).
  */
 object Topics {
-    const val REGISTRY = "r"
+    const val REG_BUCKETS = 256
+    private const val REG_PREFIX = "r:"
     const val MAILBOX_BITS = 16
     private const val ORG_PREFIX = "o:"
     private const val MAILBOX_PREFIX = "m:"
+
+    fun reg(bucket: Int) = REG_PREFIX + bucket
+    val ALL_REGISTRY: List<String> = List(REG_BUCKETS) { reg(it) }
+    fun isRegistry(topic: String) = topic.startsWith(REG_PREFIX)
+
+    private fun bucket(kind: String, name: String): Int =
+        Crypto.sha256("polis-cubo|$kind|$name".utf8())[0].toInt() and 0xff
+
+    /** Cubo del registro donde vive un @usuario (y todo intento de registrarlo). */
+    fun user(handle: String) = reg(bucket("u", Names.normalizeHandle(handle)))
+    /** Cubo del registro donde vive una #organización. */
+    fun orgName(name: String) = reg(bucket("o", Names.normalizeOrg(name)))
 
     fun org(orgId: String) = ORG_PREFIX + orgId
     fun mailbox(bucket: Int) = MAILBOX_PREFIX + bucket
@@ -30,7 +46,9 @@ object Topics {
 
     /** Tema de una transacción a partir de su tipo y su cuerpo en abierto (null si no se reconoce: no vale). */
     fun of(kind: String, body: String): String? = when (kind) {
-        TxKind.USER, TxKind.ORG, TxKind.ORGCFG -> REGISTRY
+        TxKind.USER -> decodeOrNull(RegisterUser.serializer(), body)?.handle?.let(Names::normalizeHandle)?.takeIf(Names::isValidHandle)?.let(::user)
+        TxKind.ORG -> decodeOrNull(CreateOrg.serializer(), body)?.name?.let(Names::normalizeOrg)?.takeIf(Names::isValidOrg)?.let(::orgName)
+        TxKind.ORGCFG -> decodeOrNull(OrgConfig.serializer(), body)?.name?.let(Names::normalizeOrg)?.takeIf(Names::isValidOrg)?.let(::orgName)
         TxKind.MSG, TxKind.BALLOT -> decodeOrNull(OrgMsg.serializer(), body)?.orgId?.takeIf(::validOrgId)?.let(::org)
         TxKind.JOIN -> decodeOrNull(JoinRequest.serializer(), body)?.orgId?.takeIf(::validOrgId)?.let(::org)
         TxKind.GRANT -> decodeOrNull(KeyGrant.serializer(), body)?.orgId?.takeIf(::validOrgId)?.let(::org)

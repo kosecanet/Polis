@@ -66,6 +66,14 @@ open class FileStorage(
     @Synchronized
     override fun clearTxs() { txFile.delete(); txZFile.delete() }
 
+    @Synchronized
+    override fun rewriteTxs(wires: List<String>) {
+        val tmp = File(dir, "tangle.z.tmp")
+        java.util.zip.GZIPOutputStream(java.io.FileOutputStream(tmp)).bufferedWriter().use { w -> wires.forEach { w.write(it.replace("\n", "")); w.write("\n") } }
+        txFile.delete()
+        tmp.renameTo(txZFile)
+    }
+
     private fun chunkFile(id: String): File? = if (id.length == 64 && id.all { it in "0123456789abcdef" }) File(chunkDir, id) else null
 
     override fun hasChunk(id: String) = chunkFile(id)?.exists() == true

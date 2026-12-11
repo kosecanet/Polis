@@ -515,6 +515,21 @@ private fun NetworkTab(ui: Ui) {
                 if (st.observedIps.isNotEmpty()) Text("IP pública: ${st.observedIps.joinToString()}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
             }
         }
+        item {
+            val archive = st.identity?.archive == true
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Nodo archivo", style = MaterialTheme.typography.titleSmall)
+                    Hint("Guarda todo lo que puede para servírselo a quien llegue después: el registro entero, " +
+                        "las organizaciones cifradas que conoce (sin poder leerlas) y los mensajes pendientes de entregar. " +
+                        "Útil en un móvil viejo enchufado a la Wi-Fi. Gasta más espacio y datos.")
+                    st.identity?.let { id ->
+                        if (!id.archive && id.custody < 256) Hint("Custodias ${id.custody} de 256 partes del registro (la red ya es grande).")
+                    }
+                }
+                Switch(checked = archive, onCheckedChange = { on -> ui.act { ui.node.setArchive(on) } }, enabled = !ui.busy && st.identity != null)
+            }
+        }
         item { SectionTitle("Mis direcciones") }
         if (st.localAddresses.isEmpty()) item { Hint("Sin red") }
         items(st.localAddresses) { a ->

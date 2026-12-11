@@ -22,7 +22,8 @@ class TopicsTest {
     @Test
     fun topicsAreDerivedFromContent() {
         val org = "0123456789abcdef0123456789abcdef"
-        assertEquals(Topics.REGISTRY, Topics.of(TxKind.USER, "{}"))
+        assertEquals(Topics.user("ana"), Topics.of(TxKind.USER, encodeJson(RegisterUser.serializer(), RegisterUser("@Ana", "x"))))
+        assertEquals(null, Topics.of(TxKind.USER, "{}"))
         assertEquals(Topics.org(org), Topics.of(TxKind.MSG, orgMsg(org)))
         assertEquals(null, Topics.of(TxKind.MSG, orgMsg("corto")), "Sin organización válida no hay tema")
         val box = Topics.mailboxOf("alguien")

@@ -271,7 +271,9 @@ interface PortMapper {
 @Serializable
 sealed class Wire {
     /** Puntas del tangle del emisor. */
-    @Serializable @SerialName("tips") data class Tips(val ids: List<String>, val topic: String = Topics.REGISTRY) : Wire()
+    @Serializable @SerialName("tips") data class Tips(val ids: List<String>, val topic: String) : Wire()
+    /** Puntas de varios temas en un solo mensaje. */
+    @Serializable @SerialName("tipset") data class TipSet(val sets: List<Tips>) : Wire()
     /** Temas que guarda el emisor: solo se le ofrecen y piden transacciones de esos temas. */
     @Serializable @SerialName("topics") data class Subscribe(val topics: List<String>) : Wire()
     @Serializable @SerialName("gettx") data class GetTx(val ids: List<String>) : Wire()

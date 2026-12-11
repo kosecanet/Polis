@@ -110,8 +110,12 @@ object OrgAccess {
  * Disolver es definitivo: la organización desaparece para todos y su nombre queda libre.
  */
 @Serializable
-data class OrgConfig(val orgId: String, val access: String, val dissolved: Boolean = false, val pqSig: String = "") {
-    fun pqBytes() = "polis-orgcfg|$orgId|$access|$dissolved".utf8()
+data class OrgConfig(
+    val orgId: String, val access: String, val dissolved: Boolean = false, val pqSig: String = "",
+    /** Nombre de la organización: decide el cubo del registro donde va (el de su creación). */
+    val name: String = "",
+) {
+    fun pqBytes() = "polis-orgcfg|$orgId|$access|$dissolved|$name".utf8()
 }
 
 /**
@@ -147,12 +151,15 @@ data class DmInner(
     val files: List<FileRef> = emptyList(),
     /** Aviso de que el remitente me ha añadido a esta organización (para suscribirme a su tema). */
     val addedTo: String = "",
+    val addedToName: String = "",
+    /** @usuario del remitente: dice en qué cubo del registro está su ficha. */
+    val fromHandle: String = "",
     val sig: String = "",
     val pqSig: String = "",
 ) {
     fun signingBytes(): ByteArray {
         val filesJson = encodeJson(kotlinx.serialization.builtins.ListSerializer(FileRef.serializer()), files)
-        return "polis-dm|$from|$to|$id|$text|$addedTo|".utf8() + Crypto.sha256(filesJson.utf8())
+        return "polis-dm|$from|$to|$id|$text|$addedTo|$addedToName|$fromHandle|".utf8() + Crypto.sha256(filesJson.utf8())
     }
 }
 
@@ -275,10 +282,10 @@ data class InnerMsg(val identity: String, val action: OrgAction, val sig: String
 @Serializable
 sealed class OrgAction {
     @Serializable @SerialName("found")
-    data class Found(val description: String, val roles: List<Role>, val founderRole: String) : OrgAction()
+    data class Found(val description: String, val roles: List<Role>, val founderRole: String, val handle: String = "") : OrgAction()
 
     @Serializable @SerialName("add")
-    data class AddMember(val member: String, val boxPub: String, val roleId: String, val kemPub: String = "") : OrgAction()
+    data class AddMember(val member: String, val boxPub: String, val roleId: String, val kemPub: String = "", val handle: String = "") : OrgAction()
 
     @Serializable @SerialName("role")
     data class SetRole(val member: String, val roleId: String) : OrgAction()

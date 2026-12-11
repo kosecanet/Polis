@@ -231,6 +231,8 @@ data class OrgView(
     val access: String = OrgAccess.REQUEST,
     /** Entraron solos (organización pública) y aún nadie ha avisado de que les ha entregado las claves. */
     val awaitingKeys: Set<String> = emptySet(),
+    /** @usuarios que aparecen en la organización (miembros, solicitudes): hay que tener sus cubos del registro. */
+    val hints: Set<String> = emptySet(),
 ) {
     companion object {
         const val DEFAULT_COLOR = "#37474F"
@@ -344,6 +346,7 @@ object StateBuilder {
                     val body = decodeOrNull(OrgConfig.serializer(), tx.body) ?: continue
                     val o = orgs[body.orgId] ?: continue
                     if (tx.author != o.founderPseudonym || !o.configSigned(body)) continue
+                    if (body.name.isNotEmpty() && Names.normalizeOrg(body.name) != o.name) continue
                     if (body.dissolved) {
                         dissolved += body.orgId
                         orgs.remove(body.orgId)
@@ -476,6 +479,8 @@ object StateBuilder {
         var access = summary.initialAccess
         val pq = PqCheck(ordered, registry, memo)
         val awaiting = LinkedHashSet<String>()
+        val hints = LinkedHashSet<String>()
+        fun hint(h: String) { val n = Names.normalizeHandle(h); if (hints.size < 5000 && Names.isValidHandle(n)) hints += n }
         /** Expulsados por otros: no pueden volver a entrar solos en una organización pública. */
         val expelled = HashSet<String>()
         /** Mensajes de cada debate: se acumulan aquí (copiar la lista en cada mensaje sería cuadrático). */
@@ -489,7 +494,7 @@ object StateBuilder {
             debates.values.map { d -> d.copy(posts = postsAcc[d.id]?.toList() ?: emptyList()) }, joins.values.toList(), validKeys.keys.maxOrNull() ?: 0,
             color, logo, polls.values.toList(), ledger.values.toList(),
             financeAccess.mapValues { it.value.toSet() }, validKeys, validFinance, validBoxPriv, validKemPriv, summary.orgKemPub, wanted,
-            access = access, awaitingKeys = awaiting.toSet(),
+            access = access, awaitingKeys = awaiting.toSet(), hints = hints.toSet(),
         )
 
         /** Vista mínima para comprobar permisos: comparte cargos y miembros, sin copiar listas. */
@@ -548,6 +553,7 @@ object StateBuilder {
                     } ?: continue
                     val inner = decodeOrNull(JoinInner.serializer(), raw.decodeToString()) ?: continue
                     if (inner.pseudonym != tx.author || inner.note.length > 500) continue
+                    hint(inner.handle)
                     if (BoxPub.of(inner.boxPub, inner.kemPub) == null) continue
                     val ok = runCatching {
                         Crypto.ed25519Verify(inner.identity.unb64(), inner.signingBytes(orgId), inner.sig.unb64())
@@ -596,6 +602,8 @@ object StateBuilder {
                     if (bound != null && bound != inner.identity) continue
                     val actor = inner.identity
                     val action = inner.action
+                    if (action is OrgAction.Found) hint(action.handle)
+                    if (action is OrgAction.AddMember) hint(action.handle)
 
                     if (action is OrgAction.Found) {
                         if (founder != null || tx.author != founderPseudonym) continue
@@ -820,7 +828,7 @@ object StateBuilder {
 
 // ---------- Mensajes directos ----------
 
-data class DmView(val id: String, val from: String, val time: Long, val text: String, val files: List<FileRef>, val mine: Boolean, val addedTo: String = "")
+data class DmView(val id: String, val from: String, val time: Long, val text: String, val files: List<FileRef>, val mine: Boolean, val addedTo: String = "", val addedToName: String = "")
 
 data class ConversationView(
     val peer: String,
@@ -830,6 +838,8 @@ data class ConversationView(
     /** Mensajes de alguien que no es contacto, no comparte organización y a quien nunca has escrito. */
     val request: Boolean,
     val blocked: Boolean,
+    /** @usuario que dice tener (para buscar su ficha en el registro). */
+    val peerHint: String = "",
 ) {
     val lastTime: Long get() = messages.lastOrNull()?.time ?: 0
 }
@@ -844,6 +854,7 @@ object DirectMessages {
     ): List<ConversationView> {
         val box = me.boxKeys
         val byPeer = LinkedHashMap<String, LinkedHashMap<String, DmView>>()
+        val peerHints = HashMap<String, String>()
         val pq = PqCheck(ordered, registry, memo)
         for ((txId, tx) in ordered) {
             if (tx.kind != TxKind.DM) continue
@@ -860,6 +871,8 @@ object DirectMessages {
             val inner = opened.inner
             val dm = opened
             if (inner.from != me.signPub && inner.to != me.signPub) continue
+            // Antes de comprobar la firma poscuántica: sin la ficha del remitente no se puede, y su @usuario dice dónde buscarla.
+            if (inner.from != me.signPub && inner.fromHandle.isNotBlank()) peerHints.putIfAbsent(inner.from, Names.normalizeHandle(inner.fromHandle))
             if (inner.text.length > MAX_TEXT || inner.files.size > MAX_FILES || inner.id.length > 64) continue
             if (inner.files.any { !StateBuilder.validFile(it, dm.chunks) }) continue
             val edOk: Boolean = memo.get("dmsig|$txId") { runCatching { Crypto.ed25519Verify(inner.from.unb64(), inner.signingBytes(), inner.sig.unb64()) }.getOrDefault(false) }
@@ -868,7 +881,7 @@ object DirectMessages {
             val mine = inner.from == me.signPub
             val peer = if (mine) inner.to else inner.from
             if (peer == me.signPub) continue
-            byPeer.getOrPut(peer) { LinkedHashMap() }.putIfAbsent(inner.id, DmView(inner.id, inner.from, tx.time, inner.text, inner.files, mine, inner.addedTo))
+            byPeer.getOrPut(peer) { LinkedHashMap() }.putIfAbsent(inner.id, DmView(inner.id, inner.from, tx.time, inner.text, inner.files, mine, inner.addedTo, inner.addedToName))
         }
         val shared = orgs.filter { it.isMember(me.signPub) }.flatMapTo(HashSet()) { it.members.keys }
         return byPeer.map { (peer, msgs) ->
@@ -880,6 +893,7 @@ object DirectMessages {
                 unread = if (blocked) 0 else list.count { !it.mine && it.time > readUntil },
                 request = peer !in me.contacts && peer !in shared && list.none { it.mine },
                 blocked = blocked,
+                peerHint = peerHints[peer] ?: me.peerHandles[peer].orEmpty(),
             )
         }.sortedByDescending { it.lastTime }
     }
