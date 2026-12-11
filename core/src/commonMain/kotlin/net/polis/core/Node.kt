@@ -85,6 +85,12 @@ class PolisNode(
         private const val CLOSE_GRACE_MS = 3600_000L
         /** Cajas por reparto: cada caja híbrida ocupa ~1,5 KB y una transacción admite 64 KB. */
         private const val GRANT_BATCH = 25
+        /** Límites de temas por nodo (y que se aceptan de cada nodo conectado). */
+        private const val MAX_TOPICS = 400
+        private const val MAX_ORG_TOPICS = 200
+        private const val MAX_MAILBOX_TOPICS = 150
+        /** Cada cuánto, como mucho, se mira el punto de encuentro de un mismo tema. */
+        private const val TOPIC_LOOKUP_MS = 50_000L
 
         fun inviteTopic(token: String): ByteArray = Crypto.sha256("polis-invite|$token".utf8()).copyOf(20)
         fun orgTopic(orgBoxPriv: String, orgId: String, day: Long): ByteArray =
@@ -92,12 +98,18 @@ class PolisNode(
     }
 
     private val mutex = Mutex()
-    private val tangle = Tangle()
+    private val tangle = Tangle { Topics.of(it) }
     private var identity: Identity? = null
 
     private val channelsLock = Mutex()
     private val channels = LinkedHashMap<String, SecureChannel>()
     private val limiters = HashMap<SecureChannel, Pair<RateLimiter, RateLimiter>>()
+    /** Temas que guarda cada nodo conectado (hasta que lo dice, solo el registro). */
+    private val peerTopics = HashMap<SecureChannel, Set<String>>()
+    /** Últimos temas anunciados a los demás. */
+    private var announcedSubs: Set<String> = emptySet()
+    /** Último uso del punto de encuentro de cada tema. */
+    private val topicLookups = HashMap<String, Long>()
     private val banned = HashMap<String, Long>()
     private var incoming = 0
     private val handshakes = Semaphore(8)
@@ -137,9 +149,11 @@ class PolisNode(
         scope.launch(Dispatchers.Default) {
             mutex.withLock {
                 // Identidades anteriores reciben su par ML-KEM (poscuántico) y se vuelven a registrar.
-                identity = storage.loadIdentity()?.let { decodeOrNull(Identity.serializer(), it) }?.let { loaded ->
-                    loaded.withPq().also { if (it !== loaded) { identity = it; saveIdentity() } }
-                }
+                val loaded = storage.loadIdentity()?.let { decodeOrNull(Identity.serializer(), it) }
+                // Red nueva (partida por temas): se conservan claves, @usuario y contactos; lo demás se borra.
+                if (loaded != null && loaded.net < Identity.NETWORK) storage.clearTxs()
+                identity = loaded?.withPq()?.migrated()
+                if (identity != null && identity != loaded) saveIdentity()
                 // También se valida lo guardado en disco: un archivo manipulado no entra en el estado.
                 for (w in storage.loadTxs()) Tx.parse(w)?.let { tangle.add(it) }
                 knownAddresses += storage.loadPeers()
@@ -165,9 +179,11 @@ class PolisNode(
                 launch { runCatching { d.run(transport.port, announce = { !torOn }) { addr -> scope.launch { dial(addr) } } } }
             }
             launch { internetLoop() }
+            launch { topicLoop() }
             while (true) {
                 _state.update { it.copy(localAddresses = selfAddresses()) }
-                broadcast(Wire.Tips(mutex.withLock { tangle.tips() }))
+                syncSubscriptions()
+                gossipTips()
                 requestMissingChunks()
                 maintain()
                 if (torOn) {
@@ -586,6 +602,8 @@ class PolisNode(
         sendAction(orgId, OrgAction.AddMember(member, user.boxPub, roleId, user.kemPub))
         if (orgOrFail(orgId).isMember(member).not()) error("No tienes permiso para añadir con ese cargo")
         publishGrant(orgId, org.currentEpoch, listOf(pub))
+        // Aviso a su buzón: así se suscribe al tema de la organización y recibe sus claves y mensajes.
+        runCatching { sendMessage(member, "Te he añadido a #${org.name}", emptyList(), addedTo = orgId) }
         maintain()
     }
 
@@ -839,7 +857,7 @@ class PolisNode(
      * Envía un mensaje directo. Va sellado para el destinatario y con una copia sellada para mí;
      * lo publica una clave de un solo uso, así que desde fuera no se sabe quién escribe a quién.
      */
-    suspend fun sendMessage(peer: String, text: String, files: List<LocalFile>) {
+    suspend fun sendMessage(peer: String, text: String, files: List<LocalFile>, addedTo: String = "") {
         val me = requireIdentity()
         require(text.isNotBlank() || files.isNotEmpty()) { "Escribe algo o adjunta un archivo" }
         require(text.length <= DirectMessages.MAX_TEXT) { "Mensaje demasiado largo" }
@@ -850,7 +868,7 @@ class PolisNode(
         val peerBox = (user?.let { BoxPub.of(it.boxPub, it.kemPub) } ?: card?.let { BoxPub.of(it.boxPub, it.kemPub) })
             ?: error(if (user == null) "Esa persona aún no está en la red que conoce tu móvil" else "@${user.display} usa una versión antigua de Polis")
         val encrypted = withContext(Dispatchers.Default) { files.map { Chunks.encrypt(it.name, it.mime, it.bytes) } }
-        val inner = DmInner(me.signPub, peer, Crypto.randomBytes(12).hex(), text.trim(), encrypted.map { it.ref })
+        val inner = DmInner(me.signPub, peer, Crypto.randomBytes(12).hex(), text.trim(), encrypted.map { it.ref }, addedTo)
         val signed = encodeJson(DmInner.serializer(), inner.copy(sig = me.sign(inner.signingBytes()), pqSig = me.pqSign(inner.signingBytes()))).utf8()
         val boxes = listOf(SealedBox.seal(peerBox, signed), SealedBox.seal(me.boxPubs, signed)).map { it.b64() }.shuffled()
         val chunks = encrypted.flatMap { it.chunks }
@@ -858,7 +876,7 @@ class PolisNode(
             identity = requireIdentity().let { it.copy(contacts = it.contacts + peer, dmRead = it.dmRead + (peer to nowMillis())) }
             saveIdentity()
         }
-        publish(Crypto.ed25519KeyPair(), TxKind.DM, encodeJson(DmTx.serializer(), DmTx(boxes, chunks.map { it.first })), chunks)
+        publish(Crypto.ed25519KeyPair(), TxKind.DM, encodeJson(DmTx.serializer(), DmTx(boxes, chunks.map { it.first }, Topics.mailboxOf(peer))), chunks)
     }
 
     /** Mi código de contacto (QR o enlace), firmado, con mis direcciones actuales. */
@@ -999,6 +1017,7 @@ class PolisNode(
         return buildString {
             appendLine("Polis $appVersion · diagnóstico de red")
             appendLine("@${id?.handle ?: "-"} registrado=${id?.registered} sincronizado=${st.synced} txs=${st.txCount}")
+            appendLine("nodo=${id?.nodePub?.let { shortId(it) } ?: "-"} red=${id?.net} temas=${subscriptions().joinToString(" ") { topicLabel(it) }}")
             appendLine("Tor: ${st.internetStatus.ifBlank { "-" }}")
             appendLine("Mis direcciones: ${st.localAddresses.joinToString { shortAddr(it) }}")
             appendLine(st.directoryStatus.ifBlank { "Tablón: -" })
@@ -1030,7 +1049,7 @@ class PolisNode(
         //   se queda el de sessionId menor, que es idéntico en ambos extremos.
         val keep = channelsLock.withLock {
             val existing = channels[ch.peerId]
-            val preferInitiator = me.signPub < ch.peerId
+            val preferInitiator = me.nodePub < ch.peerId
             val replace = when {
                 existing == null -> true
                 existing.initiator == initiator -> ch.sessionId < existing.sessionId
@@ -1051,7 +1070,8 @@ class PolisNode(
         }
         refreshPeers()
         try {
-            ch.send(Wire.Tips(mutex.withLock { tangle.tips() }))
+            ch.send(Wire.Subscribe(subscriptions().toList()))
+            gossipTips(only = ch)
             ch.send(Wire.Peers((selfAddresses() + mutex.withLock { knownAddresses.toList() }).filter { allowed(it) }.distinct().take(50)))
             // Cada mensaje se atiende en su propia corrutina para que el bucle de lectura
             // nunca se bloquee enviando (evita interbloqueos con búferes TCP llenos).
@@ -1072,6 +1092,7 @@ class PolisNode(
             channelsLock.withLock {
                 if (channels[ch.peerId] === ch) channels.remove(ch.peerId)
                 limiters.remove(ch)
+                peerTopics.remove(ch)
             }
             mutex.withLock { chunkWaiters.values.forEach { it.remove(ch) } }
             refreshPeers()
@@ -1086,10 +1107,119 @@ class PolisNode(
     }
 
     private suspend fun refreshPeers() {
-        val reg = state.value.registry
-        val list = channelsLock.withLock { channels.values.map { PeerInfo(it.peerId, reg.handleOf(it.peerId), it.remote.toString()) } }
+        // Los nodos se identifican con la clave del dispositivo: no se sabe qué @usuario hay detrás.
+        val list = channelsLock.withLock { channels.values.map { PeerInfo(it.peerId, "nodo ${shortId(it.peerId)}", it.remote.toString()) } }
         val known = mutex.withLock { knownAddresses.toList() }
         _state.update { it.copy(peers = list, knownAddresses = known, synced = it.synced && list.isNotEmpty()) }
+    }
+
+    // ------------------------------------------------------------------ temas
+
+    /**
+     * Temas que guarda este nodo: el registro, mi buzón, los buzones de mis conversaciones y
+     * las organizaciones en las que estoy, a las que he pedido entrar o a las que me han añadido.
+     */
+    private fun subscriptions(): Set<String> {
+        val me = identity ?: return setOf(Topics.REGISTRY)
+        val st = state.value
+        val s = LinkedHashSet<String>()
+        s += Topics.REGISTRY
+        s += Topics.mailbox(Topics.mailboxOf(me.signPub))
+        val orgs = LinkedHashSet<String>()
+        orgs += me.orgKeys.keys; orgs += me.requested.keys; orgs += me.pseudonyms.keys
+        st.orgs.values.filter { it.isMember(me.signPub) }.forEach { orgs += it.orgId }
+        st.conversations.filter { !it.blocked }.forEach { c ->
+            c.messages.forEach { m -> if (!m.mine && m.addedTo.isNotBlank() && m.addedTo in st.registry.orgs) orgs += m.addedTo }
+        }
+        orgs.take(MAX_ORG_TOPICS).forEach { s += Topics.org(it) }
+        s += me.subs
+        val peers = LinkedHashSet<String>()
+        peers += me.contacts
+        st.conversations.filter { !it.blocked }.sortedByDescending { it.lastTime }.forEach { peers += it.peer }
+        peers.take(MAX_MAILBOX_TOPICS).forEach { s += Topics.mailbox(Topics.mailboxOf(it)) }
+        return s
+    }
+
+    /** Transacciones guardadas por tema (diagnóstico y pruebas). */
+    suspend fun topicCounts(): Map<String, Int> = mutex.withLock { tangle.ids().groupingBy { tangle.topic(it) ?: "?" }.eachCount() }
+
+    /** Claves de dispositivo de los nodos conectados. */
+    suspend fun peerNodeKeys(): List<String> = channelsLock.withLock { channels.keys.toList() }
+
+    /** Si han cambiado mis temas, se lo digo a los nodos conectados. */
+    private suspend fun syncSubscriptions() {
+        val subs = subscriptions()
+        val changed = channelsLock.withLock { (subs != announcedSubs).also { announcedSubs = subs } }
+        if (changed) broadcast(Wire.Subscribe(subs.toList()))
+    }
+
+    /** Envía las puntas de cada tema a quien lo guarda (las del registro siempre, aunque esté vacío). */
+    private suspend fun gossipTips(only: SecureChannel? = null) {
+        val subs = subscriptions()
+        val tips = mutex.withLock { subs.associateWith { tangle.tips(it).takeLast(500) } }
+        val targets = channelsLock.withLock {
+            channels.values.filter { only == null || it === only }.map { it to (peerTopics[it] ?: setOf(Topics.REGISTRY)) }
+        }
+        for ((c, theirs) in targets) for ((t, ids) in tips) {
+            if (t in theirs && (ids.isNotEmpty() || t == Topics.REGISTRY)) runCatching { c.send(Wire.Tips(ids, t)) }
+        }
+    }
+
+    /** Anuncia transacciones nuevas, cada una solo a los nodos que guardan su tema. */
+    private suspend fun announce(ids: List<String>, except: SecureChannel? = null) {
+        val byTopic = mutex.withLock { ids.groupBy { tangle.topic(it) ?: Topics.REGISTRY } }
+        val targets = channelsLock.withLock {
+            channels.values.filter { it !== except }.map { it to (peerTopics[it] ?: setOf(Topics.REGISTRY)) }
+        }
+        for ((c, theirs) in targets) for ((t, list) in byTopic) {
+            if (t in theirs) runCatching { c.send(Wire.Tips(list.takeLast(200), t)) }
+        }
+    }
+
+    /** Temas míos que ningún nodo conectado guarda (hay que buscar quién los tiene). */
+    private suspend fun orphanTopics(): List<String> {
+        val held = channelsLock.withLock { peerTopics.values.flatMapTo(HashSet()) { it } }
+        return subscriptions().filter { it != Topics.REGISTRY && it !in held }
+    }
+
+    /** Casillas del tablón de un tema. Las organizaciones privadas usan un secreto que solo tienen sus miembros. */
+    private fun topicSlots(topic: String): List<Int> {
+        val orgId = Topics.orgIdOf(topic)
+        val org = orgId?.let { state.value.orgs[it] }
+        val secret = if (org != null && org.access == OrgAccess.PRIVATE && org.validOrgBoxPriv.isNotBlank()) org.validOrgBoxPriv else ""
+        return DirectoryBoard.topicSlots(if (secret.isNotBlank()) "priv|$secret|$topic" else topic)
+    }
+
+    /** Punto de encuentro de un tema en el tablón: leo quién lo guarda y dejo mi dirección. */
+    private suspend fun findTopicPeers(topic: String) = coroutineScope {
+        val dir = directory ?: return@coroutineScope
+        if (!globalDiscovery()) return@coroutineScope
+        val now = nowMillis()
+        val due = mutex.withLock { ((topicLookups[topic] ?: 0L) + TOPIC_LOOKUP_MS < now).also { if (it) topicLookups[topic] = now } }
+        if (!due) return@coroutineScope
+        val mine = selfAddresses().firstOrNull { a -> PeerAddress.parse(a)?.let { Addresses.isOnion(it.host) || !Addresses.isLocal(it.host) } == true }
+        val slots = topicSlots(topic)
+        val found = runCatching { dir.read(slots) }.getOrDefault(emptyList())
+            .mapNotNull { DirectoryBoard.parse(it) }.filter { it != mine && allowed(it) }.distinct()
+        found.shuffled().take(4).mapNotNull { PeerAddress.parse(it) }.forEach { a -> launch { dial(a) } }
+        if (mine != null) runCatching { dir.writeAt(slots.random(), DirectoryBoard.entry(mine)) }
+        if (found.isNotEmpty()) log("tema ${topicLabel(topic)}: ${found.size} nodos")
+    }
+
+    private fun topicLabel(topic: String): String =
+        Topics.orgIdOf(topic)?.let { id -> "#" + (state.value.registry.orgs[id]?.display ?: id.take(6)) } ?: if (Topics.isMailbox(topic)) "buzón" else "registro"
+
+    /** Busca nodos para los temas que nadie de los conectados guarda (o, de tarde en tarde, para todos). */
+    private suspend fun topicLoop() {
+        delay(10_000)
+        while (true) {
+            if (identity != null) {
+                val orphans = orphanTopics()
+                val topics = if (orphans.isNotEmpty()) orphans else subscriptions().filter { it != Topics.REGISTRY }
+                for (t in topics.shuffled().take(8)) runCatching { findTopicPeers(t) }
+                delay(if (orphans.isNotEmpty()) 60_000 else 15 * 60_000)
+            } else delay(30_000)
+        }
     }
 
     private suspend fun broadcast(msg: Wire, except: SecureChannel? = null) {
@@ -1106,11 +1236,17 @@ class PolisNode(
 
     private suspend fun onMessage(from: SecureChannel, msg: Wire) {
         when (msg) {
+            is Wire.Subscribe -> {
+                val topics = msg.topics.take(MAX_TOPICS).filter { it.length <= 40 }.toSet()
+                val fresh = channelsLock.withLock { val old = peerTopics[from]; peerTopics[from] = topics; old == null || (topics - old).isNotEmpty() }
+                if (fresh) gossipTips(only = from)
+            }
             is Wire.Tips -> {
+                if (msg.topic !in subscriptions()) return
                 val unknown = mutex.withLock { msg.ids.take(500).filter { it.length == 64 && it !in tangle } }
                 if (unknown.isNotEmpty()) from.send(Wire.GetTx(unknown.take(200)))
-                // Conocemos todo lo que tiene este nodo: ya se puede comprobar si un nombre está libre.
-                else if (!state.value.synced) {
+                // Conocemos todo el registro de este nodo: ya se puede comprobar si un nombre está libre.
+                else if (msg.topic == Topics.REGISTRY && !state.value.synced) {
                     _state.update { it.copy(synced = true) }
                     // Recién sincronizado: si el @usuario aún no está publicado, se comprueba y se publica ya.
                     scope.launch { maintain() }
@@ -1168,10 +1304,15 @@ class PolisNode(
         val added = ArrayList<String>()
         val missing = LinkedHashSet<String>()
         var invalid = 0
+        val subs = subscriptions()
         withContext(Dispatchers.Default) {
             for (w in msg.txs.take(200)) {
                 val tx = Tx.parse(w)
                 if (tx == null) { invalid++; continue }
+                // Solo se guardan los temas suscritos; lo demás se ignora (no es culpa del otro nodo).
+                val topic = Topics.of(tx)
+                if (topic == null) { invalid++; continue }
+                if (topic !in subs) continue
                 when (val res = mutex.withLock { tangle.add(tx) }) {
                     is Tangle.AddResult.Added -> mutex.withLock {
                         for (id in res.ids) tangle[id]?.let { storage.appendTx(it.wire()) }
@@ -1190,7 +1331,8 @@ class PolisNode(
         if (missing.isNotEmpty()) from.send(Wire.GetTx(missing.take(200)))
         if (added.isNotEmpty()) {
             recompute()
-            broadcast(Wire.Tips(added.takeLast(200)), except = from)
+            syncSubscriptions()
+            announce(added, except = from)
             requestMissingChunks()
             scope.launch { maintain() }
         }
@@ -1358,7 +1500,8 @@ class PolisNode(
 
     private suspend fun publish(signer: KeyPair, kind: String, body: String, chunks: List<Pair<String, ByteArray>> = emptyList()): Tx {
         for ((id, data) in chunks) storage.putChunk(id, data)
-        val parents = mutex.withLock { tangle.selectParents() }
+        val topic = Topics.of(kind, body) ?: error("Transacción sin tema")
+        val parents = mutex.withLock { tangle.selectParents(topic) }
         val tx = withContext(Dispatchers.Default) { Tx.create(signer, parents, kind, body) }
         mutex.withLock {
             tangle.add(tx, validate = false)
@@ -1366,7 +1509,9 @@ class PolisNode(
             version++
         }
         recompute()
-        broadcast(Wire.Tips(listOf(tx.id())))
+        syncSubscriptions()
+        announce(listOf(tx.id()))
+        if (topic != Topics.REGISTRY) scope.launch { runCatching { findTopicPeers(topic) } }
         return tx
     }
 

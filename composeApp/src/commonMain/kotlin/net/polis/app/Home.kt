@@ -524,7 +524,7 @@ private fun NetworkTab(ui: Ui) {
         if (st.peers.isEmpty()) item { Hint("Buscando nodos en la Wi-Fi y en internet…") }
         else item { Hint(if (st.synced) "Sincronizado con la red" else "Sincronizando…") }
         items(st.peers, key = { it.peerId }) { p ->
-            ListItem(headlineContent = { Text("@${p.handle}") }, supportingContent = { Text(p.address, fontFamily = FontFamily.Monospace) })
+            ListItem(headlineContent = { Text(p.handle) }, supportingContent = { Text(p.address, fontFamily = FontFamily.Monospace) })
         }
         item {
             SectionTitle("Añadir nodo manualmente")

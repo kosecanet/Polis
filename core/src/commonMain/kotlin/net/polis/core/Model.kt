@@ -119,7 +119,12 @@ data class OrgConfig(val orgId: String, val access: String, val dissolved: Boole
  * hashes de los trozos adjuntos: ni quién escribe, ni a quién, ni qué.
  */
 @Serializable
-data class DmTx(val boxes: List<String>, val chunks: List<String> = emptyList())
+data class DmTx(
+    val boxes: List<String>,
+    val chunks: List<String> = emptyList(),
+    /** Buzón del destinatario ([Topics.mailboxOf]): decide el tema y quién guarda el mensaje. */
+    val mailbox: Int = -1,
+)
 
 @Serializable
 data class DmInner(
@@ -128,12 +133,14 @@ data class DmInner(
     val id: String,
     val text: String,
     val files: List<FileRef> = emptyList(),
+    /** Aviso de que el remitente me ha añadido a esta organización (para suscribirme a su tema). */
+    val addedTo: String = "",
     val sig: String = "",
     val pqSig: String = "",
 ) {
     fun signingBytes(): ByteArray {
         val filesJson = encodeJson(kotlinx.serialization.builtins.ListSerializer(FileRef.serializer()), files)
-        return "polis-dm|$from|$to|$id|$text|".utf8() + Crypto.sha256(filesJson.utf8())
+        return "polis-dm|$from|$to|$id|$text|$addedTo|".utf8() + Crypto.sha256(filesJson.utf8())
     }
 }
 

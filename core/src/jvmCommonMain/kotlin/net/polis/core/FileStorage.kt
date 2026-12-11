@@ -36,6 +36,9 @@ open class FileStorage(
     @Synchronized
     override fun appendTx(wire: String) = txFile.appendText(wire.replace("\n", "") + "\n")
 
+    @Synchronized
+    override fun clearTxs() { txFile.delete() }
+
     private fun chunkFile(id: String): File? = if (id.length == 64 && id.all { it in "0123456789abcdef" }) File(chunkDir, id) else null
 
     override fun hasChunk(id: String) = chunkFile(id)?.exists() == true

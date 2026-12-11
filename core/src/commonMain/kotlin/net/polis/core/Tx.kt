@@ -29,7 +29,7 @@ data class Tx(
     private fun powHeader(): ByteArray = Crypto.sha256(PolisJson.encodeToString(serializer(), copy(nonce = 0, sig = "")).utf8())
 
     companion object {
-        const val VERSION = 3
+        const val VERSION = 4
         const val MAX_BODY = 64 * 1024
         const val MAX_FUTURE_MS = 10 * 60 * 1000L
 

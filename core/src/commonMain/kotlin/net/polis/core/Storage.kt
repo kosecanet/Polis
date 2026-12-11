@@ -4,6 +4,8 @@ package net.polis.core
 interface Storage {
     fun loadTxs(): List<String>
     fun appendTx(wire: String)
+    /** Borra todas las transacciones guardadas (paso a una red nueva). */
+    fun clearTxs() {}
     fun hasChunk(id: String): Boolean
     fun getChunk(id: String): ByteArray?
     fun putChunk(id: String, data: ByteArray)
@@ -21,6 +23,7 @@ class MemoryStorage : Storage {
     private var peers: List<String> = emptyList()
     override fun loadTxs() = txs.toList()
     override fun appendTx(wire: String) { txs += wire }
+    override fun clearTxs() { txs.clear() }
     override fun hasChunk(id: String) = id in chunks
     override fun getChunk(id: String) = chunks[id]
     override fun putChunk(id: String, data: ByteArray) { chunks[id] = data }

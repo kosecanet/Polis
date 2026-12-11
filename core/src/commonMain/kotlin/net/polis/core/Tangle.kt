@@ -5,7 +5,13 @@ package net.polis.core
  * Las transacciones cuyos padres aún no han llegado esperan en [pending].
  * No es seguro para hilos: el nodo lo protege con un Mutex.
  */
-class Tangle {
+class Tangle(
+    /**
+     * Si se indica, cada transacción debe tener tema y todos sus padres deben ser de su mismo tema
+     * (la red está partida por temas: ver [Topics]). Los tests de estado pueden no usarlo.
+     */
+    private val topicOf: ((Tx) -> String?)? = null,
+) {
     companion object {
         const val MAX_PARENTS = 4
         const val TIP_PARENTS = 2
@@ -22,6 +28,7 @@ class Tangle {
     private val txs = LinkedHashMap<String, Tx>()
     private val children = HashMap<String, MutableSet<String>>()
     private val pending = HashMap<String, Tx>()
+    private val topics = HashMap<String, String>()
 
     val size: Int get() = txs.size
     operator fun contains(id: String) = id in txs
@@ -29,10 +36,20 @@ class Tangle {
     fun all(): Collection<Tx> = txs.values
     fun ids(): Set<String> = txs.keys
 
+    fun topic(id: String): String? = topics[id]
+
+    /** Número de transacciones guardadas de un tema. */
+    fun count(topic: String): Int = topics.values.count { it == topic }
+
     fun add(tx: Tx, validate: Boolean = true): AddResult {
         val id = tx.id()
         if (id in txs) return AddResult.Duplicate
         if (validate && !tx.isStructurallyValid()) return AddResult.Invalid
+        if (topicOf != null) {
+            val t = topicOf.invoke(tx) ?: return AddResult.Invalid
+            // Padres conocidos de otro tema: no vale (los temas no se mezclan).
+            if (tx.parents.any { p -> topics[p]?.let { it != t } == true }) return AddResult.Invalid
+        }
         val missing = tx.parents.filter { it !in txs }
         if (missing.isNotEmpty()) {
             if (pending.size < MAX_PENDING) pending[id] = tx
@@ -48,6 +65,10 @@ class Tangle {
             val ready = pending.entries.filter { (_, p) -> p.parents.all { it in txs } }
             for ((pid, p) in ready) {
                 pending.remove(pid)
+                if (topicOf != null) {
+                    val t = topicOf.invoke(p)
+                    if (t == null || p.parents.any { topics[it] != t }) continue
+                }
                 insert(pid, p)
                 added += pid
                 progress = true
@@ -58,15 +79,17 @@ class Tangle {
 
     private fun insert(id: String, tx: Tx) {
         txs[id] = tx
+        topicOf?.invoke(tx)?.let { topics[id] = it }
         for (p in tx.parents) children.getOrPut(p) { HashSet() }.add(id)
     }
 
-    /** Transacciones sin hijos: las que una nueva transacción debe aprobar. */
-    fun tips(): List<String> = txs.keys.filter { children[it].isNullOrEmpty() }
+    /** Transacciones sin hijos (de un tema, si se indica): las que una nueva transacción debe aprobar. */
+    fun tips(topic: String? = null): List<String> =
+        txs.keys.filter { children[it].isNullOrEmpty() && (topic == null || topics[it] == topic) }
 
-    /** Elige padres para una transacción nueva entre las puntas más recientes. */
-    fun selectParents(): List<String> {
-        val tips = tips().sortedByDescending { txs[it]!!.time }
+    /** Elige padres para una transacción nueva entre las puntas más recientes (de su tema). */
+    fun selectParents(topic: String? = null): List<String> {
+        val tips = tips(topic).sortedByDescending { txs[it]!!.time }
         if (tips.size <= TIP_PARENTS) return tips
         return (listOf(tips.first()) + tips.drop(1).shuffled().take(TIP_PARENTS - 1))
     }

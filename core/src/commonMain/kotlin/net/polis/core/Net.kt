@@ -109,6 +109,8 @@ object Addresses {
 interface Directory {
     suspend fun read(slots: List<Int>): List<String>
     suspend fun write(value: String)
+    /** Escribe en una casilla concreta (las de los temas). Por defecto, donde caiga. */
+    suspend fun writeAt(slot: Int, value: String) = write(value)
     /** Estado legible de la última lectura y escritura (para el diagnóstico). */
     fun diagnostics(): String = ""
 }
@@ -126,6 +128,20 @@ object DirectoryBoard {
     const val VERSION = "p4"
 
     fun privateKey(slot: Int): ByteArray = Crypto.sha256("polis-tablon-de-entrada-v4-$slot".utf8())
+
+    /** Casillas por tema: con pocas basta, solo hace falta dar con un nodo que lo guarde. */
+    const val TOPIC_SLOTS = 3
+
+    /**
+     * Casillas del punto de encuentro de un tema (una organización, un buzón): números altos
+     * deducidos del tema, lejos de las 32 del tablón general.
+     */
+    fun topicSlots(topicKey: String): List<Int> {
+        val h = Crypto.sha256("polis-tema|$topicKey".utf8())
+        val base = (((h[0].toInt() and 0x7f) shl 24) or ((h[1].toInt() and 0xff) shl 16) or ((h[2].toInt() and 0xff) shl 8) or (h[3].toInt() and 0xff))
+        val first = 1_000_000 + (base % 1_000_000_000)
+        return List(TOPIC_SLOTS) { first + it }
+    }
     fun publicKey(slot: Int): ByteArray = Crypto.ed25519PublicOf(privateKey(slot))
 
     /** Texto firmado según BEP 44 sin salt: "3:seqi<seq>e1:v<bencode(v)>". */
@@ -229,9 +245,10 @@ class CompositeDirectory(private val parts: List<Directory>) : Directory {
         parts.map { d -> async { runCatching { d.read(slots) }.getOrDefault(emptyList()) } }.awaitAll().flatten().distinct()
     }
 
-    override suspend fun write(value: String) = kotlinx.coroutines.coroutineScope {
-        val slot = (0 until DirectoryBoard.SLOTS).random()
-        parts.map { d -> async { runCatching { if (d is SlotDirectory) d.writeSlot(slot, value) else d.write(value) } } }.awaitAll()
+    override suspend fun write(value: String) = writeAt((0 until DirectoryBoard.SLOTS).random(), value)
+
+    override suspend fun writeAt(slot: Int, value: String) = kotlinx.coroutines.coroutineScope {
+        parts.map { d -> async { runCatching { if (d is SlotDirectory) d.writeSlot(slot, value) else d.writeAt(slot, value) } } }.awaitAll()
         Unit
     }
 
@@ -241,6 +258,7 @@ class CompositeDirectory(private val parts: List<Directory>) : Directory {
 /** Directorio que permite escribir en una casilla concreta (para escribir la misma por todas las vías). */
 interface SlotDirectory : Directory {
     suspend fun writeSlot(slot: Int, value: String)
+    override suspend fun writeAt(slot: Int, value: String) = writeSlot(slot, value)
 }
 
 /** Apertura automática de puerto en el router (UPnP). Devuelve la dirección pública abierta. */
@@ -253,7 +271,9 @@ interface PortMapper {
 @Serializable
 sealed class Wire {
     /** Puntas del tangle del emisor. */
-    @Serializable @SerialName("tips") data class Tips(val ids: List<String>) : Wire()
+    @Serializable @SerialName("tips") data class Tips(val ids: List<String>, val topic: String = Topics.REGISTRY) : Wire()
+    /** Temas que guarda el emisor: solo se le ofrecen y piden transacciones de esos temas. */
+    @Serializable @SerialName("topics") data class Subscribe(val topics: List<String>) : Wire()
     @Serializable @SerialName("gettx") data class GetTx(val ids: List<String>) : Wire()
     @Serializable @SerialName("tx") data class TxData(val txs: List<String>) : Wire()
     @Serializable @SerialName("getchunk") data class GetChunk(val ids: List<String>) : Wire()
@@ -281,7 +301,7 @@ internal data class Auth(val sign: String, val sig: String)
  *    ML-KEM-768 (quien inicia envía la clave pública; quien responde, el secreto encapsulado).
  * 2. Con los dos secretos y el hash de la transcripción se derivan dos claves (una por
  *    sentido) con HKDF: para descifrar el tráfico grabado habría que romper ambos.
- * 3. Ya dentro del canal cifrado, cada lado envía su clave de identidad y una firma Ed25519
+ * 3. Ya dentro del canal cifrado, cada lado envía la clave de su dispositivo (no la de la identidad) y una firma Ed25519
  *    de la transcripción: quien observa la red no ve quién se conecta con quién.
  * 4. Las tramas usan ChaCha20-Poly1305 con contador como nonce: no se pueden reordenar,
  *    repetir ni modificar.
@@ -316,7 +336,7 @@ class SecureChannel private constructor(
     fun close() = conn.close()
 
     companion object {
-        const val PROTOCOL = 3
+        const val PROTOCOL = 4
         private val INFO = "polis-channel-v3-pq".utf8()
 
         private fun nonce(counter: Long): ByteArray {
@@ -325,7 +345,12 @@ class SecureChannel private constructor(
             return n
         }
 
-        suspend fun handshake(conn: Connection, me: Identity, initiator: Boolean): SecureChannel {
+        suspend fun handshake(conn: Connection, me: Identity, initiator: Boolean): SecureChannel =
+            handshake(conn, me.withPq().nodeKeyPair, initiator)
+
+        /** [nodeKey]: clave del dispositivo, no la de la identidad (el otro nodo no sabe quién eres). */
+        suspend fun handshake(conn: Connection, nodeKey: KeyPair, initiator: Boolean): SecureChannel {
+            val myPub = nodeKey.public.b64()
             val eph = Crypto.x25519KeyPair()
             fun hello(kem: ByteArray) = encodeJson(Hello.serializer(), Hello(PROTOCOL, eph.public.b64(), kem.b64(), Crypto.randomBytes(16).b64())).utf8()
             suspend fun receiveHello(): Pair<ByteArray, Hello> {
@@ -374,17 +399,17 @@ class SecureChannel private constructor(
 
             val myRole = if (initiator) "I" else "R"
             val theirRole = if (initiator) "R" else "I"
-            val myAuth = Auth(me.signPub, me.sign("polis-auth|$myRole|".utf8() + th))
+            val myAuth = Auth(myPub, Crypto.ed25519Sign(nodeKey.private, "polis-auth|$myRole|".utf8() + th).b64())
             conn.send(Crypto.aeadEncrypt(sendKey, nonce(0), encodeJson(Auth.serializer(), myAuth).utf8(), ByteArray(0)))
             val theirAuthFrame = conn.receive() ?: throw SecurityException("Conexión cerrada")
             val theirAuthBytes = Crypto.aeadDecrypt(recvKey, nonce(0), theirAuthFrame, ByteArray(0))
                 ?: throw SecurityException("Autenticación fallida")
             val theirAuth = decodeOrNull(Auth.serializer(), theirAuthBytes.decodeToString()) ?: throw SecurityException("Autenticación no válida")
-            if (theirAuth.sign == me.signPub) throw SecurityException("Conexión consigo mismo")
+            if (theirAuth.sign == myPub) throw SecurityException("Conexión consigo mismo")
             val ok = runCatching {
                 Crypto.ed25519Verify(theirAuth.sign.unb64(), "polis-auth|$theirRole|".utf8() + th, theirAuth.sig.unb64())
             }.getOrDefault(false)
-            if (!ok) throw SecurityException("Firma de identidad inválida")
+            if (!ok) throw SecurityException("Firma del nodo inválida")
             return SecureChannel(conn, sendKey, recvKey, theirAuth.sign, initiator, th.b64())
         }
     }

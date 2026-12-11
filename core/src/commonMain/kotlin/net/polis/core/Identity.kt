@@ -82,6 +82,16 @@ data class Identity(
     val pqPub: String = "",
     /** orgId -> par ML-DSA-44 del seudónimo fundador (para cambiar el tipo o disolver la organización). */
     val orgPq: Map<String, Pair<String, String>> = emptyMap(),
+    /**
+     * Clave del dispositivo (Ed25519) con la que se autentica al conectar con otros nodos.
+     * No es la de la identidad: quien conecta contigo no sabe qué @usuario eres.
+     */
+    val nodePriv: String = "",
+    val nodePub: String = "",
+    /** Generación de red a la que pertenecen los datos guardados (ver [Identity.NETWORK]). */
+    val net: Int = 0,
+    /** Temas a los que se suscribe además de los que se deducen del estado (p. ej. al ser añadido a una organización). */
+    val subs: Set<String> = emptySet(),
 ) {
     val boxKeyPair: KeyPair get() = KeyPair(boxPriv.unb64(), boxPub.unb64())
     val boxKeys: BoxKeys get() = BoxKeys(boxKeyPair, kemPriv.unb64(), kemPub.unb64())
@@ -98,8 +108,26 @@ data class Identity(
             val dsa = Crypto.mldsaKeyPair()
             id = id.copy(pqPriv = dsa.private.b64(), pqPub = dsa.public.b64())
         }
+        if (id.nodePub.isBlank()) {
+            val node = Crypto.ed25519KeyPair()
+            id = id.copy(nodePriv = node.private.b64(), nodePub = node.public.b64())
+        }
         return id
     }
+
+    /**
+     * Paso a una red nueva (protocolo incompatible): se conservan las claves, el @usuario (que se
+     * vuelve a publicar en cuanto se sincroniza), los contactos y los bloqueos; se olvidan las
+     * organizaciones y votaciones de la red anterior.
+     */
+    fun migrated(): Identity = if (net >= NETWORK) this else copy(
+        net = NETWORK,
+        registered = false,
+        pseudonyms = emptyMap(), orgKeys = emptyMap(), requested = emptyMap(), requestedTokens = emptyMap(),
+        pollKeys = emptyMap(), invites = emptyMap(), dmRead = emptyMap(), orgPq = emptyMap(), subs = emptySet(),
+    )
+
+    val nodeKeyPair: KeyPair get() = KeyPair(nodePriv.unb64(), nodePub.unb64())
 
     fun sign(message: ByteArray): String = Crypto.ed25519Sign(signPriv.unb64(), message).b64()
 
@@ -126,6 +154,9 @@ data class Identity(
     }
 
     companion object {
+        /** Red actual. 2: red partida por temas (organizaciones y buzones separados). */
+        const val NETWORK = 2
+
         fun create(handle: String): Identity {
             val sign = Crypto.ed25519KeyPair()
             val box = Crypto.x25519KeyPair()
@@ -137,7 +168,8 @@ data class Identity(
                 boxPriv = box.private.b64(), boxPub = box.public.b64(),
                 kemPriv = kem.private.b64(), kemPub = kem.public.b64(),
                 pqPriv = dsa.private.b64(), pqPub = dsa.public.b64(),
-            )
+                net = NETWORK,
+            ).withPq()
         }
     }
 }

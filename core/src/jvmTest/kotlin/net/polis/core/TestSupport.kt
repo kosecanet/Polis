@@ -18,8 +18,13 @@ class FakeTor(override val onionAddress: String?) : Anonymity {
  */
 class MemoryDirectory : Directory {
     private val slots = HashMap<Int, String>()
-    override suspend fun read(slots: List<Int>): List<String> = synchronized(this) { this.slots.values.toList() }
+    /** El tablón general se devuelve entero (pruebas deterministas); las casillas de temas, solo las pedidas. */
+    override suspend fun read(slots: List<Int>): List<String> = synchronized(this) {
+        if (slots.all { it < DirectoryBoard.SLOTS }) this.slots.filterKeys { it < DirectoryBoard.SLOTS }.values.toList()
+        else slots.mapNotNull { this.slots[it] }
+    }
     override suspend fun write(value: String) = synchronized(this) { slots[(0 until DirectoryBoard.SLOTS).random()] = value }
+    override suspend fun writeAt(slot: Int, value: String) = synchronized(this) { slots[slot] = value }
 }
 
 /** Proxy SOCKS5 falso que traduce nombres .onion a puertos locales. */

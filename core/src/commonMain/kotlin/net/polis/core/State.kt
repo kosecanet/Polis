@@ -819,7 +819,7 @@ object StateBuilder {
 
 // ---------- Mensajes directos ----------
 
-data class DmView(val id: String, val from: String, val time: Long, val text: String, val files: List<FileRef>, val mine: Boolean)
+data class DmView(val id: String, val from: String, val time: Long, val text: String, val files: List<FileRef>, val mine: Boolean, val addedTo: String = "")
 
 data class ConversationView(
     val peer: String,
@@ -865,7 +865,7 @@ object DirectMessages {
             val mine = inner.from == me.signPub
             val peer = if (mine) inner.to else inner.from
             if (peer == me.signPub) continue
-            byPeer.getOrPut(peer) { LinkedHashMap() }.putIfAbsent(inner.id, DmView(inner.id, inner.from, tx.time, inner.text, inner.files, mine))
+            byPeer.getOrPut(peer) { LinkedHashMap() }.putIfAbsent(inner.id, DmView(inner.id, inner.from, tx.time, inner.text, inner.files, mine, inner.addedTo))
         }
         val shared = orgs.filter { it.isMember(me.signPub) }.flatMapTo(HashSet()) { it.members.keys }
         return byPeer.map { (peer, msgs) ->
