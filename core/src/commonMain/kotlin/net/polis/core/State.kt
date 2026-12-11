@@ -63,6 +63,12 @@ class CryptoMemo(private val maxEntries: Int = 200_000) {
     val size: Int get() = map.size
 }
 
+/** Cabecera de un mensaje de organización (lo necesario para decidir si interesa, sin volver a leer el JSON). */
+class MsgHeader(val orgId: String, val epoch: Int, val chunks: List<String>)
+
+/** Mensaje directo abierto con mis claves (o null si no es para mí) y sus trozos. */
+class DecodedDm(val inner: DmInner, val chunks: List<String>)
+
 /** Mensaje de organización ya descifrado y comprobado (sin las firmas, que ocupan mucho). */
 class DecodedMsg(val inner: InnerMsg, val keyUsed: String, val edOk: Boolean, val pqFor: String, val pqSigOk: Boolean)
 
@@ -504,14 +510,15 @@ object StateBuilder {
          * Mensaje descifrado y con firmas comprobadas, usando la caché si sigue valiendo: la clave con la
          * que se descifró sigue siendo válida y la clave ML-DSA registrada del autor es la misma.
          */
-        fun decodeMsg(id: String, tx: Tx, msg: OrgMsg): Pair<InnerMsg, Boolean>? {
+        fun decodeMsg(id: String, tx: Tx, msg: MsgHeader): Pair<InnerMsg, Boolean>? {
             val valid = validKeys[msg.epoch].orEmpty()
             val cached = memo.peek("msg|$id") as? DecodedMsg
             if (cached != null && cached.keyUsed in valid) {
                 val pqOk = pq.okPrecomputed(cached.inner.identity, cached.pqFor, cached.pqSigOk, id)
                 if (pqOk != null) return cached.inner to (cached.edOk && pqOk)
             }
-            val ct = runCatching { msg.ct.unb64() }.getOrNull() ?: return null
+            val full = decodeOrNull(OrgMsg.serializer(), tx.body) ?: return null
+            val ct = runCatching { full.ct.unb64() }.getOrNull() ?: return null
             var used = ""
             val plain = valid.firstNotNullOfOrNull { k -> SecretBox.open(k.unb64(), ct, orgId.utf8())?.also { used = k } } ?: return null
             val inner = decodeOrNull(InnerMsg.serializer(), plain.decodeToString()) ?: return null
@@ -578,7 +585,9 @@ object StateBuilder {
                 }
 
                 TxKind.MSG -> {
-                    val msg = decodeOrNull(OrgMsg.serializer(), tx.body) ?: continue
+                    val msg: MsgHeader = memo.get("hdr|$id") {
+                        decodeOrNull(OrgMsg.serializer(), tx.body)?.let { MsgHeader(it.orgId, it.epoch, it.chunks) }
+                    } ?: continue
                     if (msg.orgId != orgId || msg.chunks.size > maxChunks(MAX_ATTACHMENTS)) continue
                     val (inner, sigOk) = decodeMsg(id, tx, msg) ?: continue
                     if (!sigOk) continue
@@ -837,14 +846,16 @@ object DirectMessages {
         val pq = PqCheck(ordered, registry, memo)
         for ((txId, tx) in ordered) {
             if (tx.kind != TxKind.DM) continue
-            val dm = decodeOrNull(DmTx.serializer(), tx.body) ?: continue
-            if (dm.boxes.size > 2 || dm.chunks.size > 5 * 161) continue
             // Abrir cajas es caro y solo depende de la transacción y de mis claves (la mayoría no son para mí).
-            val inner: DmInner = memo.get("dm|$txId|${me.boxPub}") {
-                dm.boxes.firstNotNullOfOrNull { b ->
+            val opened: DecodedDm = memo.get("dm|$txId|${me.boxPub}") {
+                val dm = decodeOrNull(DmTx.serializer(), tx.body)
+                if (dm == null || dm.boxes.size > 2 || dm.chunks.size > 5 * 161) null
+                else dm.boxes.firstNotNullOfOrNull { b ->
                     runCatching { SealedBox.open(box, b.unb64()) }.getOrNull()?.let { decodeOrNull(DmInner.serializer(), it.decodeToString()) }
-                }
+                }?.let { DecodedDm(it, dm.chunks) }
             } ?: continue
+            val inner = opened.inner
+            val dm = opened
             if (inner.from != me.signPub && inner.to != me.signPub) continue
             if (inner.text.length > MAX_TEXT || inner.files.size > MAX_FILES || inner.id.length > 64) continue
             if (inner.files.any { !StateBuilder.validFile(it, dm.chunks) }) continue
