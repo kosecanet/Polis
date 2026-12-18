@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import net.polis.core.Pages
 import net.polis.core.DebateView
 import net.polis.core.JoinView
 import net.polis.core.LocalFile
@@ -84,6 +85,7 @@ fun OrgScreen(ui: Ui, orgId: String) {
                             Text("#${org?.name ?: "…"}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     },
+                    actions = { if (org != null) PageAction(ui, PageOwner.Org(orgId, Pages.ORG)) },
                 )
             },
         ) { pad ->

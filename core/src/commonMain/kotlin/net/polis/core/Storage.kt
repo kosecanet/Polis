@@ -15,6 +15,9 @@ interface Storage {
     fun saveIdentity(json: String)
     fun loadPeers(): List<String>
     fun savePeers(peers: List<String>)
+    /** Notas personales (cifradas en el dispositivo como la identidad). Nunca salen del móvil. */
+    fun loadNotes(): String? = null
+    fun saveNotes(json: String) {}
 }
 
 /** Implementación en memoria, útil para pruebas. */
@@ -34,4 +37,7 @@ class MemoryStorage : Storage {
     override fun saveIdentity(json: String) { identity = json }
     override fun loadPeers() = peers
     override fun savePeers(peers: List<String>) { this.peers = peers }
+    private var notes: String? = null
+    override fun loadNotes() = notes
+    override fun saveNotes(json: String) { notes = json }
 }

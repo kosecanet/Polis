@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import net.polis.core.Pages
 import net.polis.core.Perm
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -39,6 +40,7 @@ fun DebateScreen(ui: Ui, orgId: String, debateId: String) {
                     onBack = { ui.nav.back() },
                     title = { Text(d?.title ?: "…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     actions = {
+                        if (d != null) PageAction(ui, PageOwner.Org(orgId, Pages.debate(debateId)))
                         if (d != null && org != null && !d.closed && (d.author == ui.me || org.can(ui.me, Perm.MODERATE))) {
                             TextButton(onClick = { ui.act { ui.node.closeDebate(orgId, debateId) } }) { Text("Cerrar mesa") }
                         }

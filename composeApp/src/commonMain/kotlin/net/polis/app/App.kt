@@ -105,6 +105,8 @@ interface PlatformActions {
     fun copyText(text: String)
     fun shareText(text: String)
     fun decodeImage(bytes: ByteArray): ImageBitmap?
+    /** Reduce una foto para una página: lado mayor [maxSide] px, JPEG de como mucho [maxBytes]. null si no se puede leer. */
+    fun shrinkImage(bytes: ByteArray, maxSide: Int, maxBytes: Int): ByteArray?
     /** Símbolo de Polis (silueta blanca sobre transparente: se tiñe con el color que haga falta). */
     val logo: ImageBitmap
     fun formatTime(millis: Long): String
@@ -139,6 +141,9 @@ sealed class Screen {
     data class NewEntry(val orgId: String) : Screen()
     data class Entry(val orgId: String, val entryId: String) : Screen()
     data class Chat(val peer: String) : Screen()
+    data class Page(val owner: PageOwner) : Screen()
+    data class EditPage(val owner: PageOwner) : Screen()
+    data object Notes : Screen()
 }
 
 class Navigator {
@@ -237,6 +242,9 @@ fun PolisApp(node: PolisNode, platform: PlatformActions, nav: Navigator) {
                     is Screen.NewEntry -> NewEntryScreen(ui, s.orgId)
                     is Screen.Entry -> EntryScreen(ui, s.orgId, s.entryId)
                     is Screen.Chat -> ChatScreen(ui, s.peer)
+                    is Screen.Page -> PageScreen(ui, s.owner)
+                    is Screen.EditPage -> EditPageScreen(ui, s.owner)
+                    Screen.Notes -> NotesScreen(ui)
                 }
             }
         }

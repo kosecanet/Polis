@@ -306,6 +306,32 @@ class MainActivity : FragmentActivity(), PlatformActions {
 
     override fun decodeImage(bytes: ByteArray): ImageBitmap? = decodeBitmap(bytes, 1600)?.asImageBitmap()
 
+    override fun shrinkImage(bytes: ByteArray, maxSide: Int, maxBytes: Int): ByteArray? = runCatching { shrink(bytes, maxSide, maxBytes) }.getOrNull()
+
+    private fun shrink(bytes: ByteArray, maxSide: Int, maxBytes: Int): ByteArray? {
+        val src = decodeBitmap(bytes, maxSide * 2) ?: return null
+        // Respeta la orientación de la foto (EXIF) y quita todos sus metadatos (ubicación, móvil…).
+        val degrees = runCatching {
+            when (android.media.ExifInterface(java.io.ByteArrayInputStream(bytes))
+                .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+        }.getOrDefault(0f)
+        val scale = minOf(1f, maxSide.toFloat() / maxOf(src.width, src.height))
+        val m = android.graphics.Matrix().apply { postScale(scale, scale); postRotate(degrees) }
+        val out = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+        var quality = 80
+        while (true) {
+            val buf = java.io.ByteArrayOutputStream()
+            out.compress(Bitmap.CompressFormat.JPEG, quality, buf)
+            if (buf.size() <= maxBytes || quality <= 30) return if (buf.size() <= maxBytes) buf.toByteArray() else null
+            quality -= 10
+        }
+    }
+
     override val logo: ImageBitmap by lazy { BitmapFactory.decodeResource(resources, R.drawable.polis_logo).asImageBitmap() }
 
     override fun formatTime(millis: Long): String = timeFormat.format(Date(millis))

@@ -78,6 +78,8 @@ object TxKind {
     const val DM = "dm"
     /** Cambio público del tipo de acceso de una organización. Autor: seudónimo fundador. */
     const val ORGCFG = "orgcfg"
+    /** Página pública de un usuario. Autor: su identidad. */
+    const val PAGE = "page"
 }
 
 /** Cómo se entra en una organización. Es público: lo ve cualquiera en el buscador. */
@@ -319,6 +321,10 @@ sealed class OrgAction {
     /** Color (#RRGGBB) y logo de la organización. */
     @Serializable @SerialName("look")
     data class SetAppearance(val color: String, val logo: FileRef? = null) : OrgAction()
+
+    /** Página de la organización ([Pages.ORG]), de una mesa o de una votación. null la quita. */
+    @Serializable @SerialName("page")
+    data class SetPage(val target: String, val page: PageRef? = null) : OrgAction()
 
     // ---- Votaciones ----
 

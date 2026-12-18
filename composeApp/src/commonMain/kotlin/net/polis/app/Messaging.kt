@@ -245,6 +245,7 @@ fun ChatScreen(ui: Ui, peer: String) {
                     }
                 },
                 actions = {
+                    if (ui.st.registry.pages.containsKey(peer)) PageAction(ui, PageOwner.User(peer))
                     if (conv?.blocked == true) TextButton(onClick = { ui.act { ui.node.setBlocked(peer, false) } }) { Text("Desbloquear") }
                     else IconButton(onClick = { confirmBlock = true }) { Icon(Icons.Filled.Block, "Bloquear") }
                 },

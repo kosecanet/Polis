@@ -17,6 +17,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 
 data class PeerInfo(val peerId: String, val handle: String, val address: String)
 
@@ -48,6 +49,8 @@ data class NodeState(
     val handleTaken: Boolean = false,
     val txCount: Int = 0,
     val chunkVersion: Int = 0,
+    /** Notas personales (solo en este móvil). */
+    val notes: List<Note> = emptyList(),
     /** Últimos sucesos de red (conexiones, cierres, vetos), sin contenido de mensajes. */
     val netLog: List<String> = emptyList(),
 ) {
@@ -55,7 +58,11 @@ data class NodeState(
 }
 
 @Serializable
-data class BackupFile(val polisBackup: Int = 1, val salt: String, val n: Int, val r: Int, val p: Int, val box: String)
+data class BackupFile(
+    val polisBackup: Int = 1, val salt: String, val n: Int, val r: Int, val p: Int, val box: String,
+    /** Notas personales (texto; los adjuntos no van en la copia). */
+    val notes: String = "",
+)
 
 /**
  * Nodo Polis: mantiene el tangle local, aplica las acciones del usuario publicando
@@ -171,6 +178,8 @@ class PolisNode(
                 if (loaded != null && loaded.net < Identity.NETWORK) storage.clearTxs()
                 identity = loaded?.withPq()?.migrated()
                 if (identity != null && identity != loaded) saveIdentity()
+                val notes = storage.loadNotes()?.let { decodeOrNull(ListSerializer(Note.serializer()), it) }.orEmpty()
+                _state.update { it.copy(notes = notes) }
                 // También se valida lo guardado en disco: un archivo manipulado no entra en el estado.
                 for (w in storage.loadTxs()) Tx.parse(w)?.let { tangle.add(it) }
                 knownAddresses += storage.loadPeers()
@@ -431,11 +440,13 @@ class PolisNode(
     suspend fun exportBackup(password: String): String {
         require(password.length >= 8) { "La contraseña debe tener al menos 8 caracteres" }
         val json = mutex.withLock { encodeJson(Identity.serializer(), requireIdentity()) }
+        val notes = encodeJson(ListSerializer(Note.serializer()), state.value.notes)
         return withContext(Dispatchers.Default) {
             val salt = Crypto.randomBytes(16)
             val key = Crypto.scrypt(password.utf8(), salt, 32768, 8, 1, 32)
             val box = SecretBox.seal(key, json.utf8(), "polis-backup".utf8())
-            encodeJson(BackupFile.serializer(), BackupFile(1, salt.b64(), 32768, 8, 1, box.b64()))
+            val notesBox = SecretBox.seal(key, Pack.z(notes.utf8()), "polis-backup-notas".utf8())
+            encodeJson(BackupFile.serializer(), BackupFile(1, salt.b64(), 32768, 8, 1, box.b64(), notesBox.b64()))
         }
     }
 
@@ -444,12 +455,20 @@ class PolisNode(
         val file = decodeOrNull(BackupFile.serializer(), backup.trim()) ?: error("El archivo no es una copia de seguridad de Polis")
         // Parámetros acotados: un archivo manipulado no puede bloquear el móvil con un scrypt gigante.
         require(file.n in 16384..1_048_576 && file.r in 1..16 && file.p in 1..4) { "Copia de seguridad no válida" }
-        val json = withContext(Dispatchers.Default) {
+        val (json, notesJson) = withContext(Dispatchers.Default) {
             val key = Crypto.scrypt(password.utf8(), file.salt.unb64(), file.n, file.r, file.p, 32)
-            SecretBox.open(key, file.box.unb64(), "polis-backup".utf8())
-        } ?: error("Contraseña incorrecta")
+            val id = SecretBox.open(key, file.box.unb64(), "polis-backup".utf8())
+            val notes = if (file.notes.isBlank()) null
+                else runCatching { Pack.unz(SecretBox.open(key, file.notes.unb64(), "polis-backup-notas".utf8())) }.getOrNull()
+            id to notes
+        }
+        if (json == null) error("Contraseña incorrecta")
         val restored = decodeOrNull(Identity.serializer(), json.decodeToString())?.withPq()?.migrated() ?: error("Copia de seguridad dañada")
         mutex.withLock { identity = restored; saveIdentity() }
+        notesJson?.let { decodeOrNull(ListSerializer(Note.serializer()), it.decodeToString()) }?.let { notes ->
+            storage.saveNotes(encodeJson(ListSerializer(Note.serializer()), notes))
+            _state.update { it.copy(notes = notes) }
+        }
         recompute()
         syncSubscriptions()
         updateSynced()
@@ -707,6 +726,68 @@ class PolisNode(
         require(files.size <= 5) { "Como máximo 5 archivos por intervención" }
         val encrypted = withContext(Dispatchers.Default) { files.map { Chunks.encrypt(it.name, it.mime, it.bytes) } }
         sendAction(orgId, OrgAction.Post(debateId, text.trim(), encrypted.map { it.ref }), encrypted.flatMap { it.chunks })
+    }
+
+    // ------------------------------------------------------------------ páginas
+
+    /** Páginas de usuario abiertas en esta sesión (se descargan). */
+    @kotlin.concurrent.Volatile private var openedPages: Set<String> = emptySet()
+
+    /** Abre la página de alguien: se descarga y se busca a quien la tenga (su dueño, por su buzón). */
+    fun openUserPage(signPub: String) {
+        if (signPub !in openedPages) openedPages = openedPages + signPub
+        if (signPub != identity?.signPub) wantTopic(Topics.mailbox(Topics.mailboxOf(signPub)))
+        scope.launch { runCatching { requestMissingChunks() } }
+    }
+
+    /** Documento de una página, o null si aún no ha llegado entero. */
+    fun readPage(ref: PageRef): PageDoc? = readFile(ref.doc)?.let { Pages.decode(it) }
+
+    /** Progreso de descarga de una página (documento e imágenes). */
+    fun pageProgress(ref: PageRef): Float {
+        val ids = ref.chunks()
+        return if (ids.isEmpty()) 1f else ids.count { storage.hasChunk(it) }.toFloat() / ids.size
+    }
+
+    /** Imágenes que puede usar una página que se está editando: las que ya tiene, descargadas. */
+    fun pageImages(ref: PageRef?): List<LocalFile> =
+        ref?.images.orEmpty().map { f -> LocalFile(f.name, f.mime, readFile(f) ?: ByteArray(0)) }
+
+    /** Publica (o quita, con [doc] null) mi página personal. Es pública: la puede ver cualquiera. */
+    suspend fun setMyPage(doc: PageDoc?, images: List<LocalFile>) {
+        val me = requireIdentity()
+        check(me.registered) { "Espera a que tu @usuario esté registrado en la red" }
+        val built = doc?.let { withContext(Dispatchers.Default) { Pages.build(it, images) } }
+        val page = UserPage(me.handle, built?.ref)
+        val signed = page.copy(pqSig = me.pqSign(page.pqBytes(me.signPub)))
+        publish(KeyPair(me.signPriv.unb64(), me.signPub.unb64()), TxKind.PAGE, encodeJson(UserPage.serializer(), signed), built?.chunks.orEmpty())
+    }
+
+    /** Publica (o quita) la página de una organización ([Pages.ORG]), de una mesa o de una votación. */
+    suspend fun setOrgPage(orgId: String, target: String, doc: PageDoc?, images: List<LocalFile>) {
+        val built = doc?.let { withContext(Dispatchers.Default) { Pages.build(it, images) } }
+        sendAction(orgId, OrgAction.SetPage(target, built?.ref), built?.chunks.orEmpty())
+        val now = orgOrFail(orgId).pages[target]
+        if (built != null && now != built.ref) error("No tienes permiso para cambiar esta página")
+    }
+
+    // ------------------------------------------------------------------ notas personales
+
+    /** Nota para mí: se guarda cifrada solo en este móvil (y en la copia de seguridad, sin adjuntos). */
+    suspend fun addNote(text: String, files: List<LocalFile>) {
+        require(text.isNotBlank() || files.isNotEmpty()) { "Escribe algo o adjunta un archivo" }
+        require(files.size <= 5) { "Como máximo 5 archivos por nota" }
+        val encrypted = withContext(Dispatchers.Default) { files.map { Chunks.encrypt(it.name, it.mime, it.bytes) } }
+        encrypted.forEach { e -> e.chunks.forEach { (id, data) -> storage.putChunk(id, data) } }
+        val note = Note(Crypto.randomBytes(12).hex(), nowMillis(), text.trim().take(20_000), encrypted.map { it.ref })
+        saveNotes(state.value.notes + note)
+    }
+
+    suspend fun deleteNote(id: String) = saveNotes(state.value.notes.filter { it.id != id })
+
+    private suspend fun saveNotes(notes: List<Note>) {
+        mutex.withLock { storage.saveNotes(encodeJson(ListSerializer(Note.serializer()), notes)) }
+        _state.update { it.copy(notes = notes) }
     }
 
     /** Devuelve el archivo descifrado, o null si aún faltan trozos por llegar. */
@@ -1470,6 +1551,11 @@ class PolisNode(
     private fun wantedChunks(): Set<String> {
         val st = state.value
         val set = st.orgs.values.flatMapTo(HashSet()) { it.wantedChunks }
+        // Páginas de usuario: la mía, las que he abierto y, en un nodo archivo, todas.
+        val me = identity
+        st.registry.pages.forEach { (who, p) ->
+            if (who == me?.signPub || who in openedPages || me?.archive == true) set += p.chunks()
+        }
         st.conversations.filter { !it.blocked }.forEach { c -> c.messages.forEach { m -> m.files.forEach { set += it.chunks } } }
         return set
     }

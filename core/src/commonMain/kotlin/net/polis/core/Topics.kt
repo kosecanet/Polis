@@ -47,6 +47,7 @@ object Topics {
     /** Tema de una transacción a partir de su tipo y su cuerpo en abierto (null si no se reconoce: no vale). */
     fun of(kind: String, body: String): String? = when (kind) {
         TxKind.USER -> decodeOrNull(RegisterUser.serializer(), body)?.handle?.let(Names::normalizeHandle)?.takeIf(Names::isValidHandle)?.let(::user)
+        TxKind.PAGE -> decodeOrNull(UserPage.serializer(), body)?.handle?.let(Names::normalizeHandle)?.takeIf(Names::isValidHandle)?.let(::user)
         TxKind.ORG -> decodeOrNull(CreateOrg.serializer(), body)?.name?.let(Names::normalizeOrg)?.takeIf(Names::isValidOrg)?.let(::orgName)
         TxKind.ORGCFG -> decodeOrNull(OrgConfig.serializer(), body)?.name?.let(Names::normalizeOrg)?.takeIf(Names::isValidOrg)?.let(::orgName)
         TxKind.MSG, TxKind.BALLOT -> decodeOrNull(OrgMsg.serializer(), body)?.orgId?.takeIf(::validOrgId)?.let(::org)

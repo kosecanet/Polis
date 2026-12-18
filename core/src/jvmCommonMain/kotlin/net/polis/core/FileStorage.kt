@@ -86,6 +86,18 @@ open class FileStorage(
     }
 
     @Synchronized
+    private val notesFile = File(dir, "notes.bin")
+
+    override fun loadNotes(): String? =
+        if (notesFile.exists()) runCatching { secretCipher.decrypt(notesFile.readBytes()).decodeToString() }.getOrNull() else null
+
+    @Synchronized
+    override fun saveNotes(json: String) {
+        val tmp = File(dir, "notes.bin.tmp")
+        tmp.writeBytes(secretCipher.encrypt(json.toByteArray()))
+        tmp.renameTo(notesFile)
+    }
+
     override fun loadIdentity(): String? =
         if (identityFile.exists()) runCatching { secretCipher.decrypt(identityFile.readBytes()).decodeToString() }.getOrNull() else null
 

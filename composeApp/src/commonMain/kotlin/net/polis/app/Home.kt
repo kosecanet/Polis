@@ -275,6 +275,7 @@ private fun OrgListTab(ui: Ui) {
                 }
             }
         }
+        item { MyCorner(ui) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { showMessage = true }, enabled = !ui.busy) { Text("Mensaje") }

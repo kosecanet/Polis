@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import net.polis.core.Pages
 import net.polis.core.OrgView
 import net.polis.core.Perm
 import net.polis.core.PollView
@@ -205,6 +206,7 @@ fun PollScreen(ui: Ui, orgId: String, pollId: String) {
                     onBack = { ui.nav.back() },
                     title = { Text("Votación", maxLines = 1) },
                     actions = {
+                        if (p != null) PageAction(ui, PageOwner.Org(orgId, Pages.poll(pollId)))
                         if (org != null && p != null && p.isOpen(nowMillis()) && (p.creator == ui.me || org.isAdmin(ui.me))) {
                             TextButton(onClick = { ui.act { ui.node.closePoll(orgId, pollId) } }) { Text("Cerrar ya") }
                         }

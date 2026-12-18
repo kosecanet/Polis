@@ -233,6 +233,8 @@ data class OrgView(
     val awaitingKeys: Set<String> = emptySet(),
     /** @usuarios que aparecen en la organización (miembros, solicitudes): hay que tener sus cubos del registro. */
     val hints: Set<String> = emptySet(),
+    /** Páginas: [Pages.ORG] para la de la organización, [Pages.debate] y [Pages.poll] para mesas y votaciones. */
+    val pages: Map<String, PageRef> = emptyMap(),
 ) {
     companion object {
         const val DEFAULT_COLOR = "#37474F"
@@ -257,6 +259,8 @@ data class Registry(
     val handles: Map<String, List<String>>,
     val orgs: Map<String, OrgSummary>,
     val orgNames: Map<String, List<String>>,
+    /** Páginas públicas de usuario: identidad -> página. */
+    val pages: Map<String, PageRef> = emptyMap(),
 ) {
     fun handleOf(signPub: String): String = users[signPub]?.display ?: "anon-${shortId(signPub)}"
 }
@@ -283,6 +287,7 @@ object StateBuilder {
         val userTx = HashMap<String, String>()
         /** Organizaciones disueltas: no vuelven aunque se reenvíe su registro. */
         val dissolved = HashSet<String>()
+        val pages = LinkedHashMap<String, PageRef>()
         val byId by lazy { ordered.toMap() }
         /** ¿[ancestor] está entre los antecesores de [tx]? Es decir, ¿quien la creó ya lo conocía? */
         fun knew(ancestor: String, tx: Tx): Boolean {
@@ -342,6 +347,20 @@ object StateBuilder {
                         access = access, initialAccess = access, founderPseudonym = tx.author, pqPub = body.pqPub)
                     orgNames.getOrPut(n) { ArrayList() } += body.orgId
                 }
+                TxKind.PAGE -> {
+                    val body = decodeOrNull(UserPage.serializer(), tx.body) ?: continue
+                    val u = users[tx.author] ?: continue
+                    // Solo la propia identidad, con su @usuario actual; con su firma poscuántica si la tiene.
+                    if (Names.normalizeHandle(body.handle) != u.handle) continue
+                    if (u.pqPub.isNotBlank()) {
+                        val ok = memo.get("page|$id|${Crypto.sha256(u.pqPub.utf8()).hex()}") {
+                            runCatching { Crypto.mldsaVerify(u.pqPub.unb64(), body.pqBytes(tx.author), body.pqSig.unb64()) }.getOrDefault(false)
+                        }
+                        if (ok != true) continue
+                    }
+                    val p = body.page
+                    if (p == null) pages.remove(tx.author) else if (p.isValid()) pages[tx.author] = p
+                }
                 TxKind.ORGCFG -> {
                     val body = decodeOrNull(OrgConfig.serializer(), tx.body) ?: continue
                     val o = orgs[body.orgId] ?: continue
@@ -363,7 +382,7 @@ object StateBuilder {
         handles.values.removeAll { it.isEmpty() }
         for ((h, keys) in handles) if (keys.size > 1) keys.forEach { k -> users[k] = users[k]!!.copy(display = "$h·${shortId(k).take(4)}") }
         for ((n, ids) in orgNames) if (ids.size > 1) ids.forEach { id -> orgs[id] = orgs[id]!!.copy(display = "$n·${id.take(4)}") }
-        return Registry(users, handles, orgs, orgNames)
+        return Registry(users, handles, orgs, orgNames, pages)
     }
 
     /**
@@ -476,6 +495,7 @@ object StateBuilder {
         val orgCommits = commits.org.mapValues { it.value.toMutableSet() }.toMutableMap()
         val finCommits = commits.finance.mapValues { it.value.toMutableSet() }.toMutableMap()
         val wanted = HashSet<String>()
+        val pages = LinkedHashMap<String, PageRef>()
         var access = summary.initialAccess
         val pq = PqCheck(ordered, registry, memo)
         val awaiting = LinkedHashSet<String>()
@@ -494,7 +514,7 @@ object StateBuilder {
             debates.values.map { d -> d.copy(posts = postsAcc[d.id]?.toList() ?: emptyList()) }, joins.values.toList(), validKeys.keys.maxOrNull() ?: 0,
             color, logo, polls.values.toList(), ledger.values.toList(),
             financeAccess.mapValues { it.value.toSet() }, validKeys, validFinance, validBoxPriv, validKemPriv, summary.orgKemPub, wanted,
-            access = access, awaitingKeys = awaiting.toSet(), hints = hints.toSet(),
+            access = access, awaitingKeys = awaiting.toSet(), hints = hints.toSet(), pages = pages.toMap(),
         )
 
         /** Vista mínima para comprobar permisos: comparte cargos y miembros, sin copiar listas. */
@@ -699,6 +719,22 @@ object StateBuilder {
                             if (action.files.size > MAX_ATTACHMENTS || action.files.any { !validFile(it, msg.chunks) }) continue
                             action.files.forEach { wanted += it.chunks }
                             postsAcc.getOrPut(action.debateId) { ArrayList() } += PostView(id, actor, registry.handleOf(actor), tx.time, action.text.take(10_000), action.files)
+                        }
+                        is OrgAction.SetPage -> {
+                            val t = action.target
+                            // La de la organización: administración. La de una mesa o votación: quien la abrió o la administración.
+                            val allowed = when {
+                                t == Pages.ORG -> isAdmin
+                                t.startsWith("d:") -> debates[t.removePrefix("d:")]?.let { it.author == actor || isAdmin } == true
+                                t.startsWith("p:") -> polls[t.removePrefix("p:")]?.let { it.creator == actor || isAdmin } == true
+                                else -> false
+                            }
+                            if (!allowed) continue
+                            val p = action.page
+                            if (p == null) { pages.remove(t); continue }
+                            if (!p.isValid() || !validFile(p.doc, msg.chunks) || p.images.any { !validFile(it, msg.chunks) }) continue
+                            pages[t] = p
+                            wanted += p.chunks()
                         }
                         is OrgAction.SetAppearance -> {
                             if (!isAdmin || !COLOR.matches(action.color)) continue
