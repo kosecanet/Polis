@@ -85,7 +85,6 @@ open class FileStorage(
         tmp.renameTo(f)
     }
 
-    @Synchronized
     private val notesFile = File(dir, "notes.bin")
 
     override fun loadNotes(): String? =
@@ -98,6 +97,7 @@ open class FileStorage(
         tmp.renameTo(notesFile)
     }
 
+    @Synchronized
     override fun loadIdentity(): String? =
         if (identityFile.exists()) runCatching { secretCipher.decrypt(identityFile.readBytes()).decodeToString() }.getOrNull() else null
 
