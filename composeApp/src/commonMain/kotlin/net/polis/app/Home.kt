@@ -275,6 +275,7 @@ private fun OrgListTab(ui: Ui) {
                 }
             }
         }
+        item { UpdateBanner(ui) }
         item { MyCorner(ui) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

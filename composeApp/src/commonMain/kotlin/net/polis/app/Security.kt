@@ -125,6 +125,8 @@ fun SecurityTab(ui: Ui) {
         SectionTitle("Copia de seguridad")
         Hint("Guarda tu identidad (claves incluidas) cifrada con una contraseña. Sin ella, si pierdes el móvil pierdes tu @usuario.")
         OutlinedButton(onClick = { ui.act { if (confirmCurrent(ui, lock)) backup = true } }) { Text("Exportar copia de seguridad") }
+        HorizontalDivider()
+        UpdatesSection(ui)
     }
     if (pinFor) NewPinDialog(ui, lock) { pinFor = false }
     if (backup) BackupDialog(ui) { backup = false }

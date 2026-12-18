@@ -126,10 +126,26 @@ interface PlatformActions {
     fun setGlobalDiscovery(enabled: Boolean)
     val torEnabled: StateFlow<Boolean>
     fun setTor(enabled: Boolean)
+    /** Actualizaciones desde GitHub. */
+    val updateState: StateFlow<UpdateState>
+    fun checkUpdate()
+    fun installUpdate()
+    fun setAutoUpdate(enabled: Boolean)
     val backgroundStatus: StateFlow<BackgroundStatus>
     fun enableBackground()
     fun disableBackground()
 }
+
+/** Estado de las actualizaciones: versión instalada, la nueva si la hay y lo que se está haciendo. */
+data class UpdateState(
+    val current: String,
+    val latest: String? = null,
+    val auto: Boolean = true,
+    val checking: Boolean = false,
+    val progress: Float? = null,
+    val message: String = "",
+    val lastCheck: Long = 0,
+)
 
 sealed class Screen {
     data object Home : Screen()

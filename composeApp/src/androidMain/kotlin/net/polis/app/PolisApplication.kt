@@ -32,6 +32,8 @@ class PolisApplication : Application() {
         private set
     lateinit var lock: AppLock
         private set
+    lateinit var updater: Updater
+        private set
     /** Descubrimiento global en el tablón público (activado por defecto). */
     val globalDiscovery = kotlinx.coroutines.flow.MutableStateFlow(true)
 
@@ -62,6 +64,7 @@ class PolisApplication : Application() {
         )
         node.start()
         tor.start()
+        updater = Updater(this).also { it.start() }
         lock = AppLock(this)
         background = BackgroundController(this)
         background.refresh()
