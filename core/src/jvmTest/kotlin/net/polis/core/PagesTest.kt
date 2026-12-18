@@ -85,11 +85,13 @@ class PagesTest {
                     b.state.value.orgs[orgId]?.pages?.get(Pages.ORG)?.let { b.readPage(it) != null && b.pageProgress(it) >= 1f } == true
                 }
                 assertFailsWith<IllegalStateException> { b.setOrgPage(orgId, Pages.ORG, PageDoc("Golpe"), emptyList()) }
-                b.createDebate(orgId, "Mesa de B", "")
-                waitFor("A ve la mesa", nodes) { a.state.value.orgs[orgId]?.debates?.isNotEmpty() == true }
-                val debateId = b.state.value.orgs[orgId]!!.debates.single().id
-                b.setOrgPage(orgId, Pages.debate(debateId), PageDoc("Orden del día", listOf(PageBlock(Pages.P, "1. Fiestas"))), emptyList())
-                waitFor("A ve la página de la mesa", nodes) { a.state.value.orgs[orgId]?.pages?.containsKey(Pages.debate(debateId)) == true }
+                // La de una mesa: quien la abrió (o la administración); un miembro cualquiera no.
+                a.createDebate(orgId, "Mesa de A", "")
+                waitFor("B ve la mesa", nodes) { b.state.value.orgs[orgId]?.debates?.isNotEmpty() == true }
+                val debateId = a.state.value.orgs[orgId]!!.debates.single().id
+                assertFailsWith<IllegalStateException> { b.setOrgPage(orgId, Pages.debate(debateId), PageDoc("Mía"), emptyList()) }
+                a.setOrgPage(orgId, Pages.debate(debateId), PageDoc("Orden del día", listOf(PageBlock(Pages.P, "1. Fiestas"))), emptyList())
+                waitFor("B ve la página de la mesa", nodes) { b.state.value.orgs[orgId]?.pages?.get(Pages.debate(debateId))?.let { b.readPage(it)?.title } == "Orden del día" }
                 assertNull(a.state.value.registry.pages[bId], "Las páginas de organización no son públicas")
             } finally {
                 nodes.forEach { it.stop() }; scope.cancel()
