@@ -13,6 +13,8 @@ Versión de pruebas de Polis, firmada con la clave definitiva del proyecto.
 
 La pestaña *Red* muestra los nodos conectados. Si no se encuentran solos, añade a mano la dirección `ip:puerto` que aparece en *Mis direcciones* del otro móvil.
 
+**Novedades 0.14.0:** páginas y notas. *Páginas:* tu @usuario, cada organización, cada mesa y cada votación pueden tener una página con texto con formato (títulos, listas, citas, negrita y cursiva) y algunas fotos reducidas, hasta 2 MB. Se editan con un editor por bloques. La tuya es pública; las de organización, mesa y votación solo las ven sus miembros. Edita la administración, y en mesas y votaciones también quien las abrió. *Mis notas:* un chat contigo mismo, cifrado y guardado solo en tu móvil; el texto va también en la copia de seguridad. Compatible con 0.13.0: se instala encima.
+
 **Novedades 0.13.0 — red preparada para crecer (incompatible con versiones anteriores: actualiza todos los móviles).** Al actualizar se conservan tu identidad, tu @usuario (se vuelve a publicar solo), tus contactos y bloqueos; las organizaciones, votaciones y mensajes de prueba de antes se borran.
 - *Red partida por temas:* cada móvil guarda solo el registro, sus organizaciones y sus buzones de mensajes. Quien no es miembro de una organización no guarda nada de ella; sus miembros se encuentran por un punto de encuentro propio en la DHT.
 - *Registro por cubos:* el registro de @usuarios y #organizaciones se parte en 256 cubos por nombre. Mientras la red es pequeña cada móvil lo guarda entero; si crece, cada uno custodia una parte y pide al momento los cubos que necesita.
