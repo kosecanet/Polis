@@ -444,3 +444,16 @@ data class InviteCode(
         }.getOrNull()
     }
 }
+
+
+/**
+ * Tablón que solo se usa cuando [enabled] lo permite. La DHT directa va por UDP sin Tor: con Tor
+ * activo revelaría la IP del móvil junto a su dirección .onion, así que entonces se apaga y el
+ * tablón se lee y se escribe solo a través de los relays (por Tor).
+ */
+class GatedDirectory(private val inner: SlotDirectory, private val enabled: () -> Boolean) : SlotDirectory {
+    override suspend fun read(slots: List<Int>): List<String> = if (enabled()) inner.read(slots) else emptyList()
+    override suspend fun write(value: String) { if (enabled()) inner.write(value) }
+    override suspend fun writeSlot(slot: Int, value: String) { if (enabled()) inner.writeSlot(slot, value) }
+    override fun diagnostics(): String = if (enabled()) inner.diagnostics() else "DHT directa: apagada con Tor (no revela tu IP)"
+}

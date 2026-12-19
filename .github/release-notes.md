@@ -13,6 +13,8 @@ Versión de pruebas de Polis, firmada con la clave definitiva del proyecto.
 
 La pestaña *Red* muestra los nodos conectados. Si no se encuentran solos, añade a mano la dirección `ip:puerto` que aparece en *Mis direcciones* del otro móvil.
 
+**Novedades 0.16.3 (seguridad):** con Tor activo, el móvil ya no usa la DHT directa (iba por UDP sin Tor y podía relacionar tu IP con tu dirección .onion): el tablón se usa solo por los relays, a través de Tor. La web solo puede conectar con el puente. Icono nuevo en la notificación de sincronización.
+
 **Novedades 0.16.2:** la copia de seguridad puede incluir los adjuntos de tus notas (opción marcada por defecto), así al restaurarla en otro móvil no se pierde nada.
 
 **Novedades 0.16.1:** al tocar el logo de arriba se ve la versión y se puede buscar o instalar la actualización. Arreglada la actualización automática en móviles Xiaomi, Redmi y POCO (fallaba con «INSTALL_FAILED_ABORTED: Permission denied»): allí se usa el instalador del sistema.
