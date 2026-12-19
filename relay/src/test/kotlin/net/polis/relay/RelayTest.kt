@@ -46,11 +46,12 @@ class RelayTest {
 
     private class KtorSocket(val s: DefaultClientWebSocketSession) : BridgeSocket {
         override suspend fun send(bytes: ByteArray) = s.send(Frame.Binary(true, bytes))
-        override suspend fun receive(): ByteArray? = try {
-            while (true) { val f = s.incoming.receive(); if (f is Frame.Binary) return f.readBytes() }
-            @Suppress("UNREACHABLE_CODE") null
-        } catch (_: ClosedReceiveChannelException) { null }
-        override fun close() { runCatching { runBlocking { s.close() } } }
+        override suspend fun receive(): ByteArray? {
+            try {
+                while (true) { val f = s.incoming.receive(); if (f is Frame.Binary) return f.readBytes() }
+            } catch (_: ClosedReceiveChannelException) { return null }
+        }
+        override fun close() { s.cancel() }
     }
 
     /** El navegador, hecho a mano con las mismas cuentas que web/crypto.js. */
@@ -88,7 +89,7 @@ class RelayTest {
                 node.start()
                 while (!node.state.value.ready) delay(50)
                 node.createIdentity("puente_prueba")
-                node.addNote("Nota solo del móvil")
+                node.addNote("Nota solo del móvil", emptyList())
                 val relay = "ws://127.0.0.1:$port/ws"
 
                 // Una web que no es la autorizada no puede abrir sala.
