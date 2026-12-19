@@ -72,7 +72,14 @@ class RedGrandeTest {
 
     /** Un cliente "a mano" que habla el protocolo para atacar a un nodo. */
     private suspend fun attacker(port: Int, client: TcpTransport): SecureChannel {
-        val conn = client.connect(PeerAddress("127.0.0.1", port))
+        // El servidor puede tardar un momento en escuchar en máquinas lentas de CI.
+        var conn: Connection? = null
+        for (i in 1..50) {
+            conn = runCatching { client.connect(PeerAddress("127.0.0.1", port)) }.getOrNull()
+            if (conn != null) break
+            delay(200)
+        }
+        conn ?: error("No se pudo conectar al nodo")
         return SecureChannel.handshake(conn, Crypto.ed25519KeyPair(), initiator = true)
     }
 
