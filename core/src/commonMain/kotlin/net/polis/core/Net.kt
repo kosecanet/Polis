@@ -352,7 +352,7 @@ class SecureChannel private constructor(
         }
 
         suspend fun handshake(conn: Connection, me: Identity, initiator: Boolean): SecureChannel =
-            handshake(conn, me.withPq().nodeKeyPair, initiator)
+            handshake(conn, me.nodeKeyPair, initiator)
 
         /** [nodeKey]: clave del dispositivo, no la de la identidad (el otro nodo no sabe quién eres). */
         suspend fun handshake(conn: Connection, nodeKey: KeyPair, initiator: Boolean): SecureChannel {

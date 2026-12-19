@@ -39,6 +39,14 @@ object Topics {
         return ((h[0].toInt() and 0xff) shl 8) or (h[1].toInt() and 0xff)
     }
 
+    /**
+     * Identificador "ciego" de una organización privada: sale de su clave privada, que solo tienen
+     * sus miembros. Sus mensajes y repartos lo llevan en vez del identificador público, así quien
+     * no es miembro (los nodos a los que te conectas) no sabe de qué organización son.
+     */
+    fun blindOrg(orgId: String, orgBoxPriv: String): String =
+        Crypto.sha256("polis-tema-privado|$orgId|$orgBoxPriv".utf8()).hex().take(32)
+
     fun orgIdOf(topic: String): String? = topic.takeIf { it.startsWith(ORG_PREFIX) }?.removePrefix(ORG_PREFIX)
     fun isMailbox(topic: String) = topic.startsWith(MAILBOX_PREFIX)
 

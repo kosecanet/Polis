@@ -45,6 +45,7 @@ kotlin {
 
 android {
     namespace = "net.polis.app"
+    buildFeatures { resValues = true }
     compileSdk = 35
     defaultConfig {
         applicationId = "net.polis.app"
@@ -52,6 +53,14 @@ android {
         targetSdk = 35
         versionCode = (findProperty("polis.versionCode") as String?)?.toInt() ?: 1
         versionName = (findProperty("polis.versionName") as String?) ?: "0.1.0"
+        // Huella de la web que acompaña a esta versión (la misma cuenta que el flujo de GitHub Pages).
+        val webHash = run {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            listOf("index.html", "app.js", "crypto.js", "config.js", "vendor.js", "style.css")
+                .forEach { f -> rootProject.file("web/$f").takeIf { it.exists() }?.let { md.update(it.readBytes()) } }
+            md.digest().joinToString("") { "%02x".format(it) }.take(16)
+        }
+        resValue("string", "polis_web_hash", webHash)
         // Móviles reales (ARM). Reduce el tamaño del APK: Tor y el OCR llevan librerías nativas.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }

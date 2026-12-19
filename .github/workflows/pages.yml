@@ -33,6 +33,10 @@ jobs:
         run: |
           mkdir -p _site
           cp web/index.html web/app.js web/crypto.js web/config.js web/vendor.js web/style.css web/logo.png web/LICENCIAS-TERCEROS.txt _site/
+          # Huella de la web (la misma cuenta que hace la app al compilarse): el móvil la compara.
+          H=$(cat web/index.html web/app.js web/crypto.js web/config.js web/vendor.js web/style.css | sha256sum | cut -c1-16)
+          echo "export const WEB = '$H';" > _site/version.js
+          echo "Huella de la web: $H"
           # Huella de los archivos, para comprobar que lo publicado es lo del código.
           (cd _site && sha256sum * > huellas.txt)
       - uses: actions/configure-pages@v5

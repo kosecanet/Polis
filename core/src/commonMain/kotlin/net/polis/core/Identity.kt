@@ -88,6 +88,8 @@ data class Identity(
      */
     val nodePriv: String = "",
     val nodePub: String = "",
+    /** Cuándo se creó la clave del dispositivo: se cambia cada semana para que no se pueda seguir al móvil. */
+    val nodeKeyTime: Long = 0,
     /** Generación de red a la que pertenecen los datos guardados (ver [Identity.NETWORK]). */
     val net: Int = 0,
     /** Temas a los que se suscribe además de los que se deducen del estado (p. ej. al ser añadido a una organización). */
@@ -116,10 +118,7 @@ data class Identity(
             val dsa = Crypto.mldsaKeyPair()
             id = id.copy(pqPriv = dsa.private.b64(), pqPub = dsa.public.b64())
         }
-        if (id.nodePub.isBlank()) {
-            val node = Crypto.ed25519KeyPair()
-            id = id.copy(nodePriv = node.private.b64(), nodePub = node.public.b64())
-        }
+        if (id.nodePub.isBlank()) id = id.newNodeKey()
         return id
     }
 
@@ -137,6 +136,16 @@ data class Identity(
     )
 
     val nodeKeyPair: KeyPair get() = KeyPair(nodePriv.unb64(), nodePub.unb64())
+
+    /** Clave de dispositivo nueva si la actual tiene más de una semana. */
+    fun withFreshNodeKey(now: Long = nowMillis()): Identity =
+        if (nodePub.isNotBlank() && now - nodeKeyTime <= NODE_KEY_MS) this else newNodeKey(now)
+
+    /** Clave de dispositivo nueva (también al restaurar una copia: cada móvil la suya). */
+    fun newNodeKey(now: Long = nowMillis()): Identity {
+        val node = Crypto.ed25519KeyPair()
+        return copy(nodePriv = node.private.b64(), nodePub = node.public.b64(), nodeKeyTime = now)
+    }
 
     fun sign(message: ByteArray): String = Crypto.ed25519Sign(signPriv.unb64(), message).b64()
 
@@ -165,6 +174,8 @@ data class Identity(
     companion object {
         /** Red actual. 2: red partida por temas (organizaciones y buzones separados). */
         const val NETWORK = 2
+        /** La clave del dispositivo dura una semana. */
+        const val NODE_KEY_MS = 7L * 24 * 3600_000
 
         fun create(handle: String): Identity {
             val sign = Crypto.ed25519KeyPair()

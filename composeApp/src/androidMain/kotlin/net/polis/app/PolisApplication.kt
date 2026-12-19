@@ -82,6 +82,7 @@ class PolisApplication : Application() {
             connect = { url -> OkHttpBridgeSocket.connect(this, url) },
             time = { t -> synchronized(fmt) { fmt.format(java.util.Date(t)) } },
             showNotes = { webNotes.value },
+            expectedWeb = getString(R.string.polis_web_hash),
         )
         lock = AppLock(this)
         background = BackgroundController(this)

@@ -146,10 +146,7 @@ fun RegisteringScreen(ui: Ui) {
                 )
                 TextButton(onClick = { ui.act { ui.node.changeHandle(handle) } }, enabled = !ui.busy && handle.length >= 3) { Text("Cambiar") }
             }
-            OutlinedButton(onClick = {
-                ui.platform.copyText(ui.node.diagnosticsReport())
-                ui.act { ui.snackbar.showSnackbar("Diagnóstico copiado: pégalo donde quieras") }
-            }) { Text("Copiar diagnóstico") }
+            DiagnosticsButton(ui)
         }
     }
 }
@@ -491,12 +488,22 @@ private fun NetworkTab(ui: Ui) {
                 Switch(checked = tor, onCheckedChange = { ui.platform.setTor(it) })
             }
         }
+        if (tor) item {
+            Column {
+                TextButton(onClick = { ui.platform.newOnionAddress(); ui.act { ui.snackbar.showSnackbar("Dirección .onion nueva en camino") } }) {
+                    Text("Cambiar mi dirección .onion")
+                }
+                Hint("La dirección .onion no cambia sola: cambiarla de vez en cuando impide que se siga a este móvil por ella. " +
+                    "La clave con la que este móvil se presenta a los demás ya cambia sola cada semana.")
+            }
+        }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Descubrimiento global", style = MaterialTheme.typography.titleSmall)
                     Hint("Te une a la red global de Polis para encontrar a cualquiera por su @usuario. Usa un tablón público " +
-                        "de la red de BitTorrent: unos pocos nodos de esa red verán tu IP y que usas Polis (no quién eres ni qué haces). " +
+                        (if (tor) "(a través de Tor y de relays: nadie ve tu IP). "
+                        else "de la red de BitTorrent: unos pocos nodos de esa red verán tu IP y que usas Polis (no quién eres ni qué haces). ") +
                         "Desactívalo si prefieres conectar solo con invitaciones y códigos de contacto.")
                     if (global) Hint(st.directoryStatus)
                 }
@@ -549,10 +556,7 @@ private fun NetworkTab(ui: Ui) {
             }
         }
         item {
-            OutlinedButton(onClick = {
-                ui.platform.copyText(ui.node.diagnosticsReport())
-                ui.act { ui.snackbar.showSnackbar("Diagnóstico copiado: pégalo donde quieras") }
-            }) { Text("Copiar diagnóstico") }
+            DiagnosticsButton(ui)
         }
         if (st.netLog.isNotEmpty()) {
             item { SectionTitle("Registro de red") }
@@ -576,14 +580,14 @@ fun BackupDialog(ui: Ui, onDismiss: () -> Unit) {
         title = { Text("Copia de seguridad") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(p1, { p1 = it }, label = { Text("Contraseña (mín. 8)") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
+                OutlinedTextField(p1, { p1 = it }, label = { Text("Contraseña (mín. 12)") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
                 OutlinedTextField(p2, { p2 = it }, label = { Text("Repítela") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
                 Hint("Incluye tu identidad y el texto de tus notas.")
                 if (filesSize > 0) Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(withFiles, { withFiles = it })
                     Text("Incluir los adjuntos de mis notas (${(filesSize + 1023) / 1024} KB)", style = MaterialTheme.typography.bodyMedium)
                 }
-                Hint("Si olvidas la contraseña, la copia no se puede abrir. Nadie puede recuperarla.")
+                Hint("Mejor una frase de varias palabras que nadie pueda adivinar. Si la olvidas, la copia no se puede abrir: nadie puede recuperarla.")
             }
         },
         confirmButton = {
@@ -594,8 +598,32 @@ fun BackupDialog(ui: Ui, onDismiss: () -> Unit) {
                     if (ui.platform.saveFile(name, "application/octet-stream", data.encodeToByteArray())) ui.snackbar.showSnackbar("Copia guardada")
                     onDismiss()
                 }
-            }, enabled = p1.length >= 8 && p1 == p2 && !ui.busy) { Text("Guardar") }
+            }, enabled = p1.length >= net.polis.core.PolisNode.BACKUP_MIN_PASSWORD && p1 == p2 && !ui.busy) { Text("Guardar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
     )
+}
+
+
+/** Copiar el diagnóstico, avisando antes de lo que contiene. */
+@Composable
+fun DiagnosticsButton(ui: Ui) {
+    var ask by remember { mutableStateOf(false) }
+    OutlinedButton(onClick = { ask = true }) { Text("Copiar diagnóstico") }
+    if (ask) {
+        AlertDialog(
+            onDismissRequest = { ask = false },
+            title = { Text("Copiar diagnóstico") },
+            text = { Text("Incluye tu dirección .onion, tus direcciones de red y con quién está conectado este móvil. " +
+                "Compártelo solo con quien te esté ayudando, nunca en público. No incluye tus mensajes ni tus claves.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    ask = false
+                    ui.platform.copyText(ui.node.diagnosticsReport())
+                    ui.act { ui.snackbar.showSnackbar("Diagnóstico copiado") }
+                }) { Text("Copiar") }
+            },
+            dismissButton = { TextButton(onClick = { ask = false }) { Text("Cancelar") } },
+        )
+    }
 }

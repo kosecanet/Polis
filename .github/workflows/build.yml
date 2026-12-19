@@ -21,6 +21,7 @@ jobs:
         run: |
           ./gradlew --no-daemon :relay:test --rerun
           node web/test/vectors.mjs --check
+          node web/test/vectors.mjs --kem core/build/kem-vector.json
       - name: Paquete Debian del puente (instalar y arrancar)
         run: |
           ./gradlew --no-daemon :relay:installDist

@@ -1,5 +1,5 @@
 // Cifrado del puente web (igual que net.polis.core.WebBridge en el móvil).
-import { x25519, hkdf, sha256, chacha20poly1305, randomBytes } from './vendor.js';
+import { x25519, hkdf, sha256, chacha20poly1305, randomBytes, ml_kem768 } from './vendor.js';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -33,37 +33,50 @@ export function nonce(counter) {
   return n;
 }
 
-/** Invitación para el QR. `keys` se puede pasar para pruebas (claves fijas). */
+export const KEM_CT = 1088;
+
+/**
+ * Invitación para el QR (v2: X25519 + ML-KEM-768). La clave ML-KEM (1184 bytes) no cabe bien en
+ * el QR: va por el puente y el QR lleva su resumen. `keys` se puede pasar para pruebas.
+ */
 export function newInvite(relay, keys) {
   const room = keys?.room ?? randomBytes(16);
   const priv = keys?.priv ?? x25519.utils.randomPrivateKey();
   const secret = keys?.secret ?? randomBytes(16);
+  const kem = ml_kem768.keygen(keys?.kemSeed);
   const pub = x25519.getPublicKey(priv);
+  const kemHash = sha256(kem.publicKey);
   return {
-    relay, room, priv, pub, secret,
+    relay, room, priv, pub, secret, kem, kemHash,
     roomId: b64u(room),
-    qr: `POLISWEB1|${relay}|${b64u(room)}|${b64u(pub)}|${b64u(secret)}`,
+    qr: `POLISWEB2|${relay}|${b64u(room)}|${b64u(pub)}|${b64u(secret)}|${b64u(kemHash)}`,
   };
 }
 
-export function deriveKeys(inv, phonePub) {
+export function deriveKeys(inv, phonePub, kemShared) {
   const shared = x25519.getSharedSecret(inv.priv, phonePub);
-  const info = concat(enc.encode('polis-puente-web-1|'), inv.room, inv.pub, phonePub);
-  const okm = hkdf(sha256, shared, inv.secret, info, 64);
+  const info = concat(enc.encode('polis-puente-web-2|'), inv.room, inv.pub, phonePub, inv.kemHash);
+  const okm = hkdf(sha256, concat(shared, kemShared), inv.secret, info, 64);
   return { fromPhone: okm.slice(0, 32), toPhone: okm.slice(32, 64) };
 }
 
-/** Canal cifrado con el móvil. El primer mensaje del móvil = su clave pública (32 bytes) + mensaje cifrado. */
+/**
+ * Canal cifrado con el móvil. La web manda primero su clave ML-KEM ([kemFrame]); el primer mensaje
+ * del móvil = su clave X25519 (32 bytes) + encapsulado ML-KEM (1088) + mensaje cifrado.
+ */
 export class Channel {
   constructor(inv) { this.inv = inv; this.keys = null; this.rx = 0; this.tx = 0; }
+
+  kemFrame() { return this.inv.kem.publicKey; }
 
   /** Devuelve el objeto descifrado o lanza un error si no es del móvil. */
   open(frame) {
     let data = frame;
     if (!this.keys) {
-      if (frame.length < 32 + 16) throw new Error('saludo incompleto');
-      this.keys = deriveKeys(this.inv, frame.slice(0, 32));
-      data = frame.slice(32);
+      if (frame.length < 32 + KEM_CT + 16) throw new Error('saludo incompleto');
+      const kemShared = ml_kem768.decapsulate(frame.slice(32, 32 + KEM_CT), this.inv.kem.secretKey);
+      this.keys = deriveKeys(this.inv, frame.slice(0, 32), kemShared);
+      data = frame.slice(32 + KEM_CT);
     }
     const plain = chacha20poly1305(this.keys.fromPhone, nonce(this.rx)).decrypt(data);
     this.rx++;

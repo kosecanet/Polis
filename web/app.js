@@ -2,6 +2,7 @@
 import { qrcode } from './vendor.js';
 import { newInvite, Channel } from './crypto.js';
 import { PUENTE } from './config.js';
+import { WEB } from './version.js';
 
 const $ = (id) => document.getElementById(id);
 const status = (t) => { $('status').textContent = t; };
@@ -78,6 +79,8 @@ function download(name, mime, b64) {
 function onMessage(msg) {
   switch (msg.t) {
     case 'hello':
+      // Le digo al móvil qué versión de la web soy: avisa si no es la que conoce.
+      send({ t: 'hi', web: WEB });
       $('pair').hidden = true;
       $('app').hidden = false;
       pingTimer = setInterval(() => send({ t: 'ping' }), 25000);
@@ -143,6 +146,8 @@ function start() {
   const sock = new WebSocket(`${inv.relay}/${inv.roomId}?r=web`);
   channel = ch; ws = sock;
   sock.binaryType = 'arraybuffer';
+  // Lo primero: la clave ML-KEM (el puente la guarda hasta que llegue el móvil, que la comprueba con el QR).
+  sock.onopen = () => { if (ws === sock) sock.send(ch.kemFrame()); };
   sock.onmessage = (ev) => {
     if (ws !== sock) return;
     let msg;

@@ -70,6 +70,15 @@ class OrgAccessTest {
                 waitFor("A ve el permiso de B", nodes) { a.state.value.registry.users[bId]?.allowAdd == true }
                 a.addMember(privId, bId, "miembro")
                 waitFor("B está en #comite", nodes) { b.state.value.orgs[privId]?.isMember(bId) == true }
+                // Privada: nada viaja con su identificador público; los mensajes van a un tema ciego.
+                assertEquals(null, a.topicCounts()[Topics.org(privId)], "La privada no usa su tema público")
+                assertEquals(null, b.topicCounts()[Topics.org(privId)])
+                a.createDebate(privId, "Interna", "")
+                waitFor("B ve la mesa de la privada", nodes) { b.state.value.orgs[privId]?.debates?.any { it.title == "Interna" } == true }
+                val d = b.state.value.orgs[privId]!!.debates.first { it.title == "Interna" }
+                b.post(privId, d.id, "Hola desde dentro", emptyList())
+                waitFor("A ve el mensaje de B", nodes) { a.state.value.orgs[privId]?.debates?.firstOrNull { it.id == d.id }?.posts?.any { it.text == "Hola desde dentro" } == true }
+                assertEquals(null, a.topicCounts()[Topics.org(privId)])
             } finally {
                 a.stop(); b.stop(); scope.cancel()
             }
