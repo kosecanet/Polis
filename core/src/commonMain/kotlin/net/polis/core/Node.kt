@@ -1495,6 +1495,7 @@ class PolisNode(
         if (!change) return
         mutex.withLock { identity = identity?.copy(custody = wanted); saveIdentity() }
         log("custodia del registro: $cur → $wanted cubos (≈$estimated registros en la red)")
+        _state.update { it.copy(identity = identity) }
         syncSubscriptions()
         prune()
     }
