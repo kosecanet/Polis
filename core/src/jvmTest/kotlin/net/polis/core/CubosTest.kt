@@ -79,7 +79,7 @@ class CubosTest {
                 c.addPeer("127.0.0.1:47641")
                 c.addPeer("127.0.0.1:47642")
                 waitFor("registrados", nodes) { nodes.all { n -> n.state.value.synced && n.state.value.identity?.registered == true } }
-                waitFor("A conoce a todos", nodes) { a.state.value.registry.users.size == 3 }
+                waitFor("todos conocen a todos", nodes) { nodes.all { it.state.value.registry.users.size == 3 } }
 
                 // Con regTarget=1 el registro "ya es grande": B y C pasan a custodiar una parte y borran el resto.
                 b.maintenanceNow(); c.maintenanceNow()
