@@ -71,11 +71,13 @@ class RelayTest {
             return PolisJson.parseToJsonElement(plain.decodeToString()).jsonObject
         }
         suspend fun send(o: JsonObject) = s.send(Frame.Binary(true, Crypto.aeadEncrypt(keys!!.receive, WebBridge.nonce(tx++), o.toString().utf8(), ByteArray(0))))
-        suspend fun html(contains: String): String {
-            withTimeout(20_000) {
-                while (true) { val m = next(); if (m["t"]?.jsonPrimitive?.content == "html") { val h = m["html"]!!.jsonPrimitive.content; if (contains in h) return@withTimeout h } }
+        suspend fun html(contains: String): String = withTimeout(20_000) {
+            var found: String? = null
+            while (found == null) {
+                val m = next()
+                if (m["t"]?.jsonPrimitive?.content == "html") m["html"]!!.jsonPrimitive.content.takeIf { contains in it }?.let { found = it }
             }
-            error("inalcanzable")
+            found!!
         }
     }
 
