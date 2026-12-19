@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.security.MessageDigest
 
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
@@ -55,7 +56,7 @@ android {
         versionName = (findProperty("polis.versionName") as String?) ?: "0.1.0"
         // Huella de la web que acompaña a esta versión (la misma cuenta que el flujo de GitHub Pages).
         val webHash = run {
-            val md = java.security.MessageDigest.getInstance("SHA-256")
+            val md = MessageDigest.getInstance("SHA-256")
             listOf("index.html", "app.js", "crypto.js", "config.js", "vendor.js", "style.css")
                 .forEach { f -> rootProject.file("web/$f").takeIf { it.exists() }?.let { md.update(it.readBytes()) } }
             md.digest().joinToString("") { "%02x".format(it) }.take(16)
