@@ -104,6 +104,9 @@ class PolisNode(
         private const val GRANT_BATCH = 35
         /** Límites de temas por nodo (y que se aceptan de cada nodo conectado). */
         private const val MAX_TOPICS = 1000
+        /** Coste de scrypt en las copias de seguridad nuevas (las antiguas guardan el suyo). */
+        const val BACKUP_N = 65536
+        const val BACKUP_MIN_PASSWORD = 12
         private const val MAX_ARCHIVE_ORGS = 500
         /** Mínimo de cubos que custodia cada móvil (1/32 del registro). */
         const val MIN_CUSTODY = 8
@@ -181,7 +184,7 @@ class PolisNode(
                 val loaded = storage.loadIdentity()?.let { decodeOrNull(Identity.serializer(), it) }
                 // Red nueva (partida por temas): se conservan claves, @usuario y contactos; lo demás se borra.
                 if (loaded != null && loaded.net < Identity.NETWORK) storage.clearTxs()
-                identity = loaded?.withPq()?.migrated()
+                identity = loaded?.withPq()?.migrated()?.withFreshNodeKey()
                 if (identity != null && identity != loaded) saveIdentity()
                 val notes = storage.loadNotes()?.let { decodeOrNull(ListSerializer(Note.serializer()), it) }.orEmpty()
                 _state.update { it.copy(notes = notes) }
@@ -443,12 +446,14 @@ class PolisNode(
 
     /** Copia de seguridad de la identidad (claves incluidas) cifrada con contraseña (scrypt + ChaCha20-Poly1305). */
     suspend fun exportBackup(password: String, includeFiles: Boolean = false): String {
+        require(password.length >= BACKUP_MIN_PASSWORD) { "La contraseña debe tener al menos $BACKUP_MIN_PASSWORD caracteres" }
         require(password.length >= 8) { "La contraseña debe tener al menos 8 caracteres" }
         val json = mutex.withLock { encodeJson(Identity.serializer(), requireIdentity()) }
         val notes = encodeJson(ListSerializer(Note.serializer()), state.value.notes)
         return withContext(Dispatchers.Default) {
             val salt = Crypto.randomBytes(16)
-            val key = Crypto.scrypt(password.utf8(), salt, 32768, 8, 1, 32)
+            // scrypt N=2^16 (64 MB): cada intento de adivinar la contraseña cuesta tiempo y memoria.
+            val key = Crypto.scrypt(password.utf8(), salt, BACKUP_N, 8, 1, 32)
             val box = SecretBox.seal(key, json.utf8(), "polis-backup".utf8())
             val notesBox = SecretBox.seal(key, Pack.z(notes.utf8()), "polis-backup-notas".utf8())
             val filesBox = if (!includeFiles) "" else {
@@ -456,7 +461,7 @@ class PolisNode(
                 val chunks = ids.mapNotNull { id -> storage.getChunk(id)?.let { BackupChunk(id, it.b64()) } }
                 SecretBox.seal(key, encodeJson(ListSerializer(BackupChunk.serializer()), chunks).utf8(), "polis-backup-adjuntos".utf8()).b64()
             }
-            encodeJson(BackupFile.serializer(), BackupFile(1, salt.b64(), 32768, 8, 1, box.b64(), notesBox.b64(), filesBox))
+            encodeJson(BackupFile.serializer(), BackupFile(1, salt.b64(), BACKUP_N, 8, 1, box.b64(), notesBox.b64(), filesBox))
         }
     }
 
@@ -479,7 +484,7 @@ class PolisNode(
             id to notes
         }
         if (json == null) error("Contraseña incorrecta")
-        val restored = decodeOrNull(Identity.serializer(), json.decodeToString())?.withPq()?.migrated() ?: error("Copia de seguridad dañada")
+        val restored = decodeOrNull(Identity.serializer(), json.decodeToString())?.withPq()?.migrated()?.newNodeKey() ?: error("Copia de seguridad dañada")
         mutex.withLock { identity = restored; saveIdentity() }
         notesJson?.let { decodeOrNull(ListSerializer(Note.serializer()), it.decodeToString()) }?.let { notes ->
             storage.saveNotes(encodeJson(ListSerializer(Note.serializer()), notes))
@@ -681,7 +686,7 @@ class PolisNode(
         if (orgOrFail(orgId).isMember(member).not()) error("No tienes permiso para añadir con ese cargo")
         publishGrant(orgId, org.currentEpoch, listOf(pub))
         // Aviso a su buzón: así se suscribe al tema de la organización y recibe sus claves y mensajes.
-        runCatching { sendMessage(member, "Te he añadido a #${org.name}", emptyList(), addedTo = orgId, addedToName = org.name) }
+        runCatching { sendMessage(member, "Te he añadido a #${org.name}", emptyList(), addedTo = orgId, addedToName = org.name, addedTopic = wireOrgId(orgId).takeIf { it != orgId }.orEmpty()) }
         maintain()
     }
 
@@ -871,7 +876,7 @@ class PolisNode(
         val (epoch, k) = currentKey(org)
         val ct = SecretBox.seal(k, Pack.z(ballot.utf8()), orgId.utf8())
         // Autor de un solo uso: la papeleta no se puede vincular con nadie.
-        publish(Crypto.ed25519KeyPair(), TxKind.BALLOT, encodeJson(OrgMsg.serializer(), OrgMsg(orgId, epoch, ct.b64())))
+        publish(Crypto.ed25519KeyPair(), TxKind.BALLOT, encodeJson(OrgMsg.serializer(), OrgMsg(wireOrgId(orgId), epoch, ct.b64())))
     }
 
     /** ¿He votado ya? En voto secreto se comprueba con mi clave de voto, que solo yo conozco. */
@@ -1002,7 +1007,7 @@ class PolisNode(
      * Envía un mensaje directo. Va sellado para el destinatario y con una copia sellada para mí;
      * lo publica una clave de un solo uso, así que desde fuera no se sabe quién escribe a quién.
      */
-    suspend fun sendMessage(peer: String, text: String, files: List<LocalFile>, addedTo: String = "", addedToName: String = "") {
+    suspend fun sendMessage(peer: String, text: String, files: List<LocalFile>, addedTo: String = "", addedToName: String = "", addedTopic: String = "") {
         val me = requireIdentity()
         require(text.isNotBlank() || files.isNotEmpty()) { "Escribe algo o adjunta un archivo" }
         require(text.length <= DirectMessages.MAX_TEXT) { "Mensaje demasiado largo" }
@@ -1013,7 +1018,7 @@ class PolisNode(
         val peerBox = (user?.let { BoxPub.of(it.boxPub, it.kemPub) } ?: card?.let { BoxPub.of(it.boxPub, it.kemPub) })
             ?: error(if (user == null) "Esa persona aún no está en la red que conoce tu móvil" else "@${user.display} usa una versión antigua de Polis")
         val encrypted = withContext(Dispatchers.Default) { files.map { Chunks.encrypt(it.name, it.mime, it.bytes) } }
-        val inner = DmInner(me.signPub, peer, Crypto.randomBytes(12).hex(), text.trim(), encrypted.map { it.ref }, addedTo, addedToName, me.handle)
+        val inner = DmInner(me.signPub, peer, Crypto.randomBytes(12).hex(), text.trim(), encrypted.map { it.ref }, addedTo, addedToName, me.handle, addedTopic = addedTopic)
         val signed = encodeJson(DmInner.serializer(), inner.copy(sig = me.sign(inner.signingBytes()), pqSig = me.pqSign(inner.signingBytes()))).utf8()
         val chunks = encrypted.flatMap { it.chunks }
         mutex.withLock {
@@ -1293,12 +1298,14 @@ class PolisNode(
             c.messages.forEach { m ->
                 if (!m.mine && m.addedTo.isNotBlank()) {
                     orgs += m.addedTo
+                    // Privada: sus repartos de claves van al tema ciego que trae el aviso.
+                    if (m.addedTopic.length == 32 && m.addedTopic.all { it in "0123456789abcdef" }) s += Topics.org(m.addedTopic)
                     if (Names.isValidOrg(Names.normalizeOrg(m.addedToName))) s += Topics.orgName(m.addedToName)
                 }
             }
         }
         val mine = orgs.take(MAX_ORG_TOPICS)
-        mine.forEach { s += Topics.org(it) }
+        mine.forEach { s += Topics.org(wireOrgId(it)) }
         // Cubos donde están el registro de mis organizaciones y las fichas de su gente.
         for (id in mine) {
             (st.registry.orgs[id]?.name ?: me.orgNames[id] ?: me.requested[id])?.takeIf { Names.isValidOrg(it) }?.let { s += Topics.orgName(it) }
@@ -1559,6 +1566,8 @@ class PolisNode(
     private suspend fun maintenanceLoop() {
         delay(120_000)
         while (true) {
+            // Clave de dispositivo nueva cada semana (las conexiones siguientes ya la usan).
+            mutex.withLock { identity?.let { id -> id.withFreshNodeKey().takeIf { it !== id }?.let { identity = it; saveIdentity() } } }
             runCatching { adjustCustody() }
             runCatching { prune() }
             delay(30 * 60_000)
@@ -1840,7 +1849,18 @@ class PolisNode(
         val bytes = InnerMsg.signingBytes(orgId, p.public.b64(), action)
         val inner = InnerMsg(me.signPub, action, me.sign(bytes), me.pqSign(bytes))
         val ct = SecretBox.seal(key, Pack.z(encodeJson(InnerMsg.serializer(), inner).utf8()), orgId.utf8())
-        publish(p, TxKind.MSG, encodeJson(OrgMsg.serializer(), OrgMsg(orgId, epoch, ct.b64(), chunks.map { it.first })), chunks)
+        publish(p, TxKind.MSG, encodeJson(OrgMsg.serializer(), OrgMsg(wireOrgId(orgId), epoch, ct.b64(), chunks.map { it.first })), chunks)
+    }
+
+    /**
+     * Identificador con el que viajan los mensajes de una organización: el público o, si es privada
+     * y tengo su clave privada, el ciego ([Topics.blindOrg]). Así sus mensajes van a un tema que
+     * solo pueden reconocer sus miembros.
+     */
+    private fun wireOrgId(orgId: String): String {
+        val priv = identity?.orgKeys?.get(orgId)?.orgBoxPriv
+        val access = state.value.orgs[orgId]?.access ?: state.value.registry.orgs[orgId]?.access
+        return if (access == OrgAccess.PRIVATE && !priv.isNullOrBlank()) Topics.blindOrg(orgId, priv) else orgId
     }
 
     /** Reparte claves en cajas selladas híbridas, en lotes para no superar el tamaño de una transacción. */
@@ -1861,7 +1881,7 @@ class PolisNode(
         var size = GRANT_BATCH
         while (pending.isNotEmpty()) {
             val batch = pending.take(size)
-            val body = withContext(Dispatchers.Default) { encodeJson(KeyGrant.serializer(), KeyGrant.build(orgId, epoch, material, batch, scope)) }
+            val body = withContext(Dispatchers.Default) { encodeJson(KeyGrant.serializer(), KeyGrant.build(wireOrgId(orgId), epoch, material, batch, scope)) }
             if (body.length > Tx.MAX_BODY && size > 1) { size = maxOf(1, size / 2); continue }
             check(body.length <= Tx.MAX_BODY) { "Claves de la organización demasiado grandes para repartirlas" }
             publish(pseudonym(orgId), TxKind.GRANT, body)

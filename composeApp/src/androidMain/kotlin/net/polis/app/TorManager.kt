@@ -103,6 +103,20 @@ class TorManager(private val ctx: Context, private val localPort: () -> Int) : A
         }
     }
 
+    /**
+     * Dirección .onion nueva: la antigua deja de existir. Así nadie puede seguir a este móvil por su
+     * dirección durante meses. Los demás lo vuelven a encontrar por el tablón.
+     */
+    fun newOnionAddress() {
+        scope.launch {
+            val old = onionAddress
+            runCatching { service?.torControlConnection?.delOnion(old?.removeSuffix(".onion") ?: return@runCatching) }
+            keyFile.delete()
+            onionAddress = null
+            status = "Cambiando la dirección .onion…"
+        }
+    }
+
     private fun publishOnion(ctl: net.freehaven.tor.control.TorControlConnection) {
         val ports = mapOf(Addresses.ONION_PORT to "127.0.0.1:${localPort()}")
         val saved = runCatching { KeystoreCipher.decrypt(keyFile.readBytes()).decodeToString() }.getOrNull()

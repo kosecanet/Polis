@@ -21,20 +21,24 @@ import kotlinx.serialization.json.put
  * navegador le devuelve lo que se pulsa.
  */
 object WebBridge {
-    const val PREFIX = "POLISWEB1"
+    /** v2: X25519 + ML-KEM-768 (híbrido poscuántico). */
+    const val PREFIX = "POLISWEB2"
+    const val KEM_PUB = 1184
+    const val KEM_CT = 1088
 
-    data class Invite(val relay: String, val room: ByteArray, val webPub: ByteArray, val secret: ByteArray) {
+    /** [kemHash]: resumen de la clave ML-KEM de la web, que llega por el puente y se comprueba con el QR. */
+    data class Invite(val relay: String, val room: ByteArray, val webPub: ByteArray, val secret: ByteArray, val kemHash: ByteArray) {
         val roomId: String get() = room.b64().trimEnd('=')
 
         companion object {
             fun parse(text: String): Invite? {
                 val parts = text.trim().split('|')
-                if (parts.size != 5 || parts[0] != PREFIX) return null
+                if (parts.size != 6 || parts[0] != PREFIX) return null
                 val relay = parts[1]
                 if (!(relay.startsWith("wss://") || relay.startsWith("ws://"))) return null
                 return runCatching {
-                    Invite(relay, b64any(parts[2]), b64any(parts[3]), b64any(parts[4]))
-                }.getOrNull()?.takeIf { it.room.size == 16 && it.webPub.size == 32 && it.secret.size == 16 }
+                    Invite(relay, b64any(parts[2]), b64any(parts[3]), b64any(parts[4]), b64any(parts[5]))
+                }.getOrNull()?.takeIf { it.room.size == 16 && it.webPub.size == 32 && it.secret.size == 16 && it.kemHash.size == 32 }
             }
         }
     }
@@ -42,9 +46,10 @@ object WebBridge {
     /** Claves de una sesión: [send] del móvil al navegador, [receive] al revés. */
     class Keys(val send: ByteArray, val receive: ByteArray)
 
-    fun deriveKeys(shared: ByteArray, invite: Invite, phonePub: ByteArray): Keys {
-        val info = "polis-puente-web-1|".utf8() + invite.room + invite.webPub + phonePub
-        val okm = Crypto.hkdf(shared, invite.secret, info, 64)
+    /** [shared]: X25519; [kemShared]: ML-KEM-768. Hacen falta los dos para descifrar. */
+    fun deriveKeys(shared: ByteArray, kemShared: ByteArray, invite: Invite, phonePub: ByteArray): Keys {
+        val info = "polis-puente-web-2|".utf8() + invite.room + invite.webPub + phonePub + invite.kemHash
+        val okm = Crypto.hkdf(shared + kemShared, invite.secret, info, 64)
         return Keys(okm.copyOfRange(0, 32), okm.copyOfRange(32, 64))
     }
 
@@ -59,17 +64,25 @@ object WebBridge {
     }
 
     /**
-     * Cifrado de un sentido y otro de una sesión. El móvil empieza: su primer mensaje es su clave
-     * pública (32 bytes) seguida del primer mensaje cifrado.
+     * Cifrado de un sentido y otro de una sesión. La web manda primero su clave ML-KEM (en claro: su
+     * resumen va en el QR). El móvil contesta con su clave X25519 (32 bytes), el encapsulado ML-KEM
+     * (1088 bytes) y el primer mensaje cifrado.
      */
-    class Session(val invite: Invite) {
+    class Session(val invite: Invite, webKem: ByteArray) {
         private val eph = Crypto.x25519KeyPair()
         val phonePub: ByteArray = eph.public
-        private val keys = deriveKeys(Crypto.x25519(eph.private, invite.webPub), invite, phonePub)
+        private val kem: KemResult
+        private val keys: Keys
         private var sendCounter = 0L
         private var receiveCounter = 0L
 
-        fun hello(first: JsonObject): ByteArray = phonePub + seal(first)
+        init {
+            require(webKem.size == KEM_PUB && Crypto.sha256(webKem).contentEquals(invite.kemHash)) { "La clave de la web no coincide con el QR" }
+            kem = Crypto.mlkemEncapsulate(webKem)
+            keys = deriveKeys(Crypto.x25519(eph.private, invite.webPub), kem.secret, invite, phonePub)
+        }
+
+        fun hello(first: JsonObject): ByteArray = phonePub + kem.ciphertext + seal(first)
 
         fun seal(msg: JsonObject): ByteArray {
             val plain = msg.toString().utf8()

@@ -126,6 +126,8 @@ interface PlatformActions {
     fun setGlobalDiscovery(enabled: Boolean)
     val torEnabled: StateFlow<Boolean>
     fun setTor(enabled: Boolean)
+    /** Dirección .onion nueva (la anterior deja de existir). */
+    fun newOnionAddress()
     /** Sesiones abiertas desde el navegador (la web es una pantalla del móvil). */
     val webSessions: StateFlow<List<net.polis.core.WebSessionInfo>>
     suspend fun openWebSession(qr: String)

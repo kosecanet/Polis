@@ -48,6 +48,8 @@ fun UpdatesSection(ui: Ui) {
         }
         Switch(u.auto, { ui.platform.setAutoUpdate(it) })
     }
+    val tor by ui.platform.torEnabled.collectAsState()
+    if (!tor) Hint("Tor está desactivado: GitHub verá la IP de este móvil al buscar actualizaciones.")
     u.progress?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth()) }
     if (u.message.isNotBlank()) Hint(u.message)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

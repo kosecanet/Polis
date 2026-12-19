@@ -38,6 +38,13 @@ fun WebSection(ui: Ui) {
                     Column(Modifier.weight(1f)) {
                         Text("Sesión abierta", style = MaterialTheme.typography.bodyMedium)
                         Hint("Desde ${ui.platform.formatTime(s.since)} · por ${s.relay.removePrefix("wss://").substringBefore('/')}")
+                        when (s.webOk) {
+                            true -> Hint("Web comprobada: es la versión que acompaña a esta app")
+                            false -> Text("⚠ La web no es la versión que conoce esta app (${s.web.ifBlank { "desconocida" }}). " +
+                                "Puede ser más nueva; si no lo esperabas, cierra la sesión.", color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall)
+                            null -> {}
+                        }
                     }
                     TextButton(onClick = { ui.platform.closeWebSession(s.id) }) { Text("Cerrar") }
                 }

@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.buildJsonObject
@@ -22,7 +23,8 @@ interface BridgeSocket {
     fun close()
 }
 
-data class WebSessionInfo(val id: String, val device: String, val since: Long, val relay: String)
+/** [webOk]: null hasta que la web dice su versión; false si no es la que conoce esta app. */
+data class WebSessionInfo(val id: String, val device: String, val since: Long, val relay: String, val web: String = "", val webOk: Boolean? = null)
 
 /**
  * Sesiones web abiertas desde este móvil. Cada una es una pantalla remota: el móvil manda el HTML
@@ -34,6 +36,8 @@ class WebSessions(
     private val connect: suspend (url: String) -> BridgeSocket,
     private val time: (Long) -> String,
     private val showNotes: () -> Boolean,
+    /** Huella de la web que acompaña a esta versión de la app (vacía: no se comprueba). */
+    private val expectedWeb: String = "",
 ) {
     private val _sessions = MutableStateFlow<List<WebSessionInfo>>(emptyList())
     val sessions: StateFlow<List<WebSessionInfo>> = _sessions
@@ -67,7 +71,9 @@ class WebSessions(
     fun closeAll() = jobs.value.keys.toList().forEach { close(it) }
 
     private suspend fun run(invite: WebBridge.Invite, socket: BridgeSocket, id: String) {
-        val session = WebBridge.Session(invite)
+        // Lo primero que llega de la web es su clave ML-KEM; se comprueba con el resumen del QR.
+        val webKem = withTimeoutOrNull(60_000) { socket.receive() } ?: error("La web no ha respondido")
+        val session = WebBridge.Session(invite, webKem)
         val ui = WebUi(node, time, showNotes)
         val lock = Mutex()
         var lastHtml = ""
@@ -105,6 +111,11 @@ class WebSessions(
                         push()
                     }
                     "ping" -> send(WebBridge.msg("pong"))
+                    "hi" -> {
+                        val web = msg.str("web").take(64)
+                        val ok = expectedWeb.isNotBlank() && web == expectedWeb
+                        _sessions.update { list -> list.map { if (it.id == id) it.copy(web = web, webOk = ok) else it } }
+                    }
                     "bye" -> break
                 }
             }

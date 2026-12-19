@@ -13,6 +13,16 @@ Versión de pruebas de Polis, firmada con la clave definitiva del proyecto.
 
 La pestaña *Red* muestra los nodos conectados. Si no se encuentran solos, añade a mano la dirección `ip:puerto` que aparece en *Mis direcciones* del otro móvil.
 
+**Novedades 0.17.0 — seguridad y privacidad (actualiza todos los móviles):**
+- *Polis en el navegador, poscuántico:* la sesión web acuerda la clave con X25519 y ML-KEM-768 a la vez (quien grabe hoy el tráfico del puente no podrá descifrarlo con un ordenador cuántico). Hay que recargar la web.
+- *Organizaciones privadas invisibles:* sus mensajes y repartos de claves viajan con un identificador que solo sus miembros pueden reconocer; los nodos a los que te conectas ya no saben a qué privadas perteneces.
+- *Menos rastro:* la clave con la que el móvil se presenta a los demás cambia cada semana, y la dirección .onion se puede cambiar desde la pestaña Red.
+- *Datos cifrados en el móvil:* el tangle, los trozos de archivos y la lista de nodos se guardan cifrados con una clave del Keystore de Android (lo de versiones anteriores se cifra solo).
+- *Copia de seguridad más fuerte:* contraseña de al menos 12 caracteres y scrypt más costoso.
+- *Web comprobada:* el móvil avisa si la web no es la versión que acompaña a la app.
+- *Puente:* límite de datos, duración y sesiones por dirección.
+- Avisos al copiar el diagnóstico y al buscar actualizaciones sin Tor.
+
 **Novedades 0.16.3 (seguridad):** con Tor activo, el móvil ya no usa la DHT directa (iba por UDP sin Tor y podía relacionar tu IP con tu dirección .onion): el tablón se usa solo por los relays, a través de Tor. La web solo puede conectar con el puente. Icono nuevo en la notificación de sincronización.
 
 **Novedades 0.16.2:** la copia de seguridad puede incluir los adjuntos de tus notas (opción marcada por defecto), así al restaurarla en otro móvil no se pierde nada.

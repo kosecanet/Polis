@@ -93,4 +93,39 @@ class PackTest {
             assertTrue(FileStorage(dir).loadTxs().isEmpty())
         } finally { dir.deleteRecursively() }
     }
+
+    /** Un "Keystore" de pruebas: invierte los bytes (basta para comprobar que se usa). */
+    private object FakeKeystore : FileStorage.SecretCipher {
+        override fun encrypt(data: ByteArray) = data.map { (it.toInt() xor 0x5a).toByte() }.toByteArray()
+        override fun decrypt(data: ByteArray) = encrypt(data)
+    }
+
+    @Test
+    fun diskIsEncryptedWithAKeystoreKey() {
+        val dir = kotlin.io.path.createTempDirectory("polis").toFile()
+        try {
+            // Datos de una versión anterior, sin cifrar.
+            val old = FileStorage(dir)
+            old.appendTx("{\"antigua\":1}")
+            old.putChunk("a".repeat(64), "trozo-antiguo".utf8())
+            old.savePeers(listOf("x.onion:1"))
+            val st = FileStorage(dir, FakeKeystore)
+            assertEquals(listOf("{\"antigua\":1}"), st.loadTxs())
+            st.appendTx("{\"nueva\":\"#barrio\"}")
+            st.putChunk("b".repeat(64), "trozo-nuevo".utf8())
+            st.savePeers(listOf("y.onion:2", "z.onion:3"))
+            assertContentEquals("trozo-antiguo".utf8(), st.getChunk("a".repeat(64)))
+            // En el disco ya no aparece nada en claro (ni lo antiguo, que se ha reescrito).
+            val raw = java.util.zip.GZIPInputStream(java.io.File(dir, "tangle.z").inputStream()).readBytes().decodeToString()
+            assertTrue("barrio" !in raw && "antigua" !in raw, "El tangle va cifrado")
+            assertTrue("trozo" !in java.io.File(dir, "chunks/" + "b".repeat(64)).readBytes().decodeToString())
+            assertTrue("trozo" !in java.io.File(dir, "chunks/" + "a".repeat(64)).readBytes().decodeToString(), "Los trozos antiguos se cifran al leerlos")
+            assertTrue("onion" !in java.io.File(dir, "peers.txt").readText())
+            // Y se lee todo de vuelta.
+            val again = FileStorage(dir, FakeKeystore)
+            assertEquals(listOf("{\"antigua\":1}", "{\"nueva\":\"#barrio\"}"), again.loadTxs())
+            assertContentEquals("trozo-nuevo".utf8(), again.getChunk("b".repeat(64)))
+            assertEquals(listOf("y.onion:2", "z.onion:3"), again.loadPeers())
+        } finally { dir.deleteRecursively() }
+    }
 }

@@ -33,10 +33,42 @@ open class FileStorage(
         chunkDir.mkdirs()
     }
 
+    /**
+     * Clave para cifrar en el disco el tangle y los trozos (con una clave de Android Keystore
+     * protegiéndola). Sin ella, quien tuviera el móvil desbloqueado vería al menos a qué
+     * organizaciones perteneces. null si no hay [secretCipher] (pruebas).
+     */
+    private val dataKey: ByteArray? by lazy {
+        if (secretCipher === SecretCipher.None) return@lazy null
+        val f = File(dir, "datakey.bin")
+        f.takeIf { it.exists() }?.let { runCatching { secretCipher.decrypt(it.readBytes()) }.getOrNull() }?.takeIf { it.size == 32 }
+            ?: Crypto.randomBytes(32).also { k ->
+                val tmp = File(dir, "datakey.bin.tmp")
+                tmp.writeBytes(secretCipher.encrypt(k)); tmp.renameTo(f)
+            }
+    }
+
+    private fun sealLine(wire: String): String {
+        val k = dataKey ?: return wire.replace("\n", "")
+        val n = Crypto.randomBytes(12)
+        return "E" + (n + Crypto.aeadEncrypt(k, n, Pack.z(wire.toByteArray()), ByteArray(0))).b64()
+    }
+
+    private fun openLine(line: String): String? {
+        if (!line.startsWith("E")) return line // texto antiguo, sin cifrar
+        val k = dataKey ?: return null
+        val b = runCatching { line.substring(1).unb64() }.getOrNull() ?: return null
+        if (b.size < 28) return null
+        return Crypto.aeadDecrypt(k, b.copyOfRange(0, 12), b.copyOfRange(12, b.size), ByteArray(0))?.let { Pack.unz(it) }?.decodeToString()
+    }
+
+    private val chunkMagic = "PEC1".toByteArray()
+
     @Synchronized
     override fun loadTxs(): List<String> {
         val out = ArrayList<String>()
         if (txFile.exists()) out += txFile.readLines().filter { it.isNotBlank() }
+        var plain = out.isNotEmpty()
         if (txZFile.exists()) {
             // Si el móvil se apagó a mitad de escribir, lo último queda cortado: se lee hasta ahí y
             // se reescribe el archivo sano (si no, lo que se añadiera detrás quedaría ilegible).
@@ -46,20 +78,24 @@ open class FileStorage(
                     while (true) { val line = r.readLine() ?: break; if (line.isNotBlank()) good += line }
                 }
             }.isSuccess
-            out += good
+            val opened = good.mapNotNull { openLine(it) }
+            if (good.any { !it.startsWith("E") }) plain = true
+            out += opened
             if (!ok) {
                 val tmp = File(dir, "tangle.z.tmp")
                 java.util.zip.GZIPOutputStream(java.io.FileOutputStream(tmp)).bufferedWriter().use { w -> good.forEach { w.write(it); w.write("\n") } }
                 tmp.renameTo(txZFile)
             }
         }
+        // Lo que quedara sin cifrar de versiones anteriores se reescribe cifrado.
+        if (plain && dataKey != null) rewriteTxs(out)
         return out
     }
 
     @Synchronized
     override fun appendTx(wire: String) {
         java.io.FileOutputStream(txZFile, true).use { f ->
-            java.util.zip.GZIPOutputStream(f).use { it.write((wire.replace("\n", "") + "\n").toByteArray()) }
+            java.util.zip.GZIPOutputStream(f).use { it.write((sealLine(wire) + "\n").toByteArray()) }
         }
     }
 
@@ -69,7 +105,7 @@ open class FileStorage(
     @Synchronized
     override fun rewriteTxs(wires: List<String>) {
         val tmp = File(dir, "tangle.z.tmp")
-        java.util.zip.GZIPOutputStream(java.io.FileOutputStream(tmp)).bufferedWriter().use { w -> wires.forEach { w.write(it.replace("\n", "")); w.write("\n") } }
+        java.util.zip.GZIPOutputStream(java.io.FileOutputStream(tmp)).bufferedWriter().use { w -> wires.forEach { w.write(sealLine(it)); w.write("\n") } }
         txFile.delete()
         tmp.renameTo(txZFile)
     }
@@ -77,11 +113,23 @@ open class FileStorage(
     private fun chunkFile(id: String): File? = if (id.length == 64 && id.all { it in "0123456789abcdef" }) File(chunkDir, id) else null
 
     override fun hasChunk(id: String) = chunkFile(id)?.exists() == true
-    override fun getChunk(id: String): ByteArray? = chunkFile(id)?.takeIf { it.exists() }?.readBytes()
+    override fun getChunk(id: String): ByteArray? {
+        val raw = chunkFile(id)?.takeIf { it.exists() }?.readBytes() ?: return null
+        val k = dataKey
+        if (k == null || raw.size < chunkMagic.size + 28 || !raw.copyOfRange(0, 4).contentEquals(chunkMagic)) {
+            // Trozo antiguo sin cifrar: se devuelve y, si hay clave, se guarda cifrado.
+            if (k != null) putChunk(id, raw)
+            return raw
+        }
+        val n = raw.copyOfRange(4, 16)
+        return Crypto.aeadDecrypt(k, n, raw.copyOfRange(16, raw.size), id.toByteArray())
+    }
+
     override fun putChunk(id: String, data: ByteArray) {
         val f = chunkFile(id) ?: return
         val tmp = File(chunkDir, "$id.tmp")
-        tmp.writeBytes(data)
+        val k = dataKey
+        tmp.writeBytes(if (k == null) data else Crypto.randomBytes(12).let { n -> chunkMagic + n + Crypto.aeadEncrypt(k, n, data, id.toByteArray()) })
         tmp.renameTo(f)
     }
 
@@ -109,8 +157,11 @@ open class FileStorage(
     }
 
     @Synchronized
-    override fun loadPeers(): List<String> = if (peersFile.exists()) peersFile.readLines().filter { it.isNotBlank() } else emptyList()
+    override fun loadPeers(): List<String> =
+        if (peersFile.exists()) peersFile.readLines().filter { it.isNotBlank() }.mapNotNull { openLine(it) }.flatMap { it.split('\u0001') }.filter { it.isNotBlank() }
+        else emptyList()
 
     @Synchronized
-    override fun savePeers(peers: List<String>) = peersFile.writeText(peers.joinToString("\n"))
+    override fun savePeers(peers: List<String>) =
+        peersFile.writeText(if (dataKey != null) sealLine(peers.joinToString("\u0001")) else peers.joinToString("\n"))
 }

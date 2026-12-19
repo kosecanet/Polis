@@ -156,12 +156,14 @@ data class DmInner(
     val addedToName: String = "",
     /** @usuario del remitente: dice en qué cubo del registro está su ficha. */
     val fromHandle: String = "",
+    /** Tema ciego de la organización privada a la que me han añadido (ver [Topics.blindOrg]). */
+    val addedTopic: String = "",
     val sig: String = "",
     val pqSig: String = "",
 ) {
     fun signingBytes(): ByteArray {
         val filesJson = encodeJson(kotlinx.serialization.builtins.ListSerializer(FileRef.serializer()), files)
-        return "polis-dm|$from|$to|$id|$text|$addedTo|$addedToName|$fromHandle|".utf8() + Crypto.sha256(filesJson.utf8())
+        return "polis-dm|$from|$to|$id|$text|$addedTo|$addedToName|$fromHandle|$addedTopic|".utf8() + Crypto.sha256(filesJson.utf8())
     }
 }
 

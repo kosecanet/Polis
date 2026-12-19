@@ -55,7 +55,7 @@ class RelayTest {
     }
 
     /** El navegador, hecho a mano con las mismas cuentas que web/crypto.js. */
-    private class Web(val s: DefaultClientWebSocketSession, val priv: ByteArray, val inv: WebBridge.Invite) {
+    private class Web(val s: DefaultClientWebSocketSession, val priv: ByteArray, val kemPriv: ByteArray, val inv: WebBridge.Invite) {
         var keys: WebBridge.Keys? = null
         var rx = 0L
         var tx = 0L
@@ -64,8 +64,9 @@ class RelayTest {
             var data = f.readBytes()
             if (keys == null) {
                 val phonePub = data.copyOfRange(0, 32)
-                keys = WebBridge.deriveKeys(Crypto.x25519(priv, phonePub), inv, phonePub)
-                data = data.copyOfRange(32, data.size)
+                val ss = Crypto.mlkemDecapsulate(kemPriv, data.copyOfRange(32, 32 + WebBridge.KEM_CT)) ?: fail("ML-KEM")
+                keys = WebBridge.deriveKeys(Crypto.x25519(priv, phonePub), ss, inv, phonePub)
+                data = data.copyOfRange(32 + WebBridge.KEM_CT, data.size)
             }
             val plain = Crypto.aeadDecrypt(keys!!.send, WebBridge.nonce(rx++), data, ByteArray(0)) ?: fail("no se puede descifrar")
             return PolisJson.parseToJsonElement(plain.decodeToString()).jsonObject
@@ -100,11 +101,13 @@ class RelayTest {
 
                 // El navegador abre la sala y enseña el QR.
                 val kp = Crypto.x25519KeyPair()
+                val kem = Crypto.mlkemKeyPair()
                 val room = Crypto.randomBytes(16); val secret = Crypto.randomBytes(16)
-                val qr = "POLISWEB1|$relay|${room.b64().trimEnd('=')}|${kp.public.b64().trimEnd('=')}|${secret.b64().trimEnd('=')}"
+                val qr = "POLISWEB2|$relay|${room.b64().trimEnd('=')}|${kp.public.b64().trimEnd('=')}|${secret.b64().trimEnd('=')}|${Crypto.sha256(kem.public).b64().trimEnd('=')}"
                 val inv = WebBridge.Invite.parse(qr)!!
                 val webSock = client.webSocketSession("$relay/${inv.roomId}?r=web") { header("Origin", origin) }
-                val web = Web(webSock, kp.private, inv)
+                webSock.send(Frame.Binary(true, kem.public))
+                val web = Web(webSock, kp.private, kem.private, inv)
 
                 // El móvil escanea el QR.
                 val sessions = WebSessions(node, scope, { url -> KtorSocket(client.webSocketSession(url)) }, { it.toString() }, { true })

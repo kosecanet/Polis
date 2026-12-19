@@ -403,15 +403,18 @@ object StateBuilder {
                 if (boxes == null || ct == null) null
                 else MultiBox.open(box, boxes, ct, g.aad())?.let { decodeOrNull(KeyMaterial.serializer(), it.decodeToString()) }
             } ?: continue
-            if (km.orgId != g.orgId || km.scope != g.scope) continue
+            // El reparto lleva el identificador público o, en las privadas, el ciego (de su clave privada).
+            val boxPriv = km.orgBoxPriv.ifBlank { result[km.orgId]?.orgBoxPriv.orEmpty() }
+            val idOk = km.orgId == g.orgId || (boxPriv.isNotBlank() && g.orgId == Topics.blindOrg(km.orgId, boxPriv))
+            if (!idOk || km.scope != g.scope) continue
             if (km.keys.size > 256 || km.keys.values.any { it.size > 4 }) continue
             // Las claves privadas de la organización se comprueban ya contra las públicas registradas.
-            val summary = registry.orgs[g.orgId]
+            val summary = registry.orgs[km.orgId]
             val privOk = summary != null && orgPrivsValid(km.orgBoxPriv, km.orgKemPriv, summary)
             val k = if (km.scope == GrantScope.FINANCE) OrgKeys("", "", emptyMap(), km.keys)
             else if (privOk) OrgKeys(km.orgBoxPriv, km.orgBoxPub, km.keys, orgKemPriv = km.orgKemPriv, orgKemPub = km.orgKemPub)
             else OrgKeys("", "", km.keys)
-            result[g.orgId] = result[g.orgId]?.merge(k) ?: k
+            result[km.orgId] = result[km.orgId]?.merge(k) ?: k
         }
         return result
     }
@@ -461,6 +464,9 @@ object StateBuilder {
         memo: CryptoMemo,
     ): Pair<OrgView?, Commits> {
         val orgId = summary.orgId
+        // Organizaciones privadas: sus mensajes llevan el identificador ciego.
+        val blindId = keys?.orgBoxPriv?.takeIf { p -> p.isNotBlank() && runCatching { x25519PublicOf(p.unb64()).b64() == summary.orgBoxPub }.getOrDefault(false) }?.let { Topics.blindOrg(orgId, it) }
+        fun mine(id: String) = id == orgId || (blindId != null && id == blindId)
         val founderTx = ordered.firstOrNull { it.first == summary.txId }?.second ?: return null to commits
         val founderPseudonym = founderTx.author
 
@@ -525,7 +531,7 @@ object StateBuilder {
 
         fun openOrgMsg(tx: Tx): Pair<OrgMsg, ByteArray>? {
             val msg = decodeOrNull(OrgMsg.serializer(), tx.body) ?: return null
-            if (msg.orgId != orgId || msg.chunks.size > maxChunks(MAX_ATTACHMENTS)) return null
+            if (!mine(msg.orgId) || msg.chunks.size > maxChunks(MAX_ATTACHMENTS)) return null
             val ct = runCatching { msg.ct.unb64() }.getOrNull() ?: return null
             val plain = Pack.unz(epochKeys[msg.epoch].orEmpty().firstNotNullOfOrNull { SecretBox.open(it, ct, orgId.utf8()) }) ?: return null
             return msg to plain
@@ -614,7 +620,7 @@ object StateBuilder {
                     val msg: MsgHeader = memo.get("hdr|$id") {
                         decodeOrNull(OrgMsg.serializer(), tx.body)?.let { MsgHeader(it.orgId, it.epoch, it.chunks) }
                     } ?: continue
-                    if (msg.orgId != orgId || msg.chunks.size > maxChunks(MAX_ATTACHMENTS)) continue
+                    if (!mine(msg.orgId) || msg.chunks.size > maxChunks(MAX_ATTACHMENTS)) continue
                     val (inner, sigOk) = decodeMsg(id, tx, msg) ?: continue
                     if (!sigOk) continue
                     // Un seudónimo pertenece siempre a la misma identidad.
@@ -864,7 +870,7 @@ object StateBuilder {
 
 // ---------- Mensajes directos ----------
 
-data class DmView(val id: String, val from: String, val time: Long, val text: String, val files: List<FileRef>, val mine: Boolean, val addedTo: String = "", val addedToName: String = "")
+data class DmView(val id: String, val from: String, val time: Long, val text: String, val files: List<FileRef>, val mine: Boolean, val addedTo: String = "", val addedToName: String = "", val addedTopic: String = "")
 
 data class ConversationView(
     val peer: String,
@@ -917,7 +923,7 @@ object DirectMessages {
             val mine = inner.from == me.signPub
             val peer = if (mine) inner.to else inner.from
             if (peer == me.signPub) continue
-            byPeer.getOrPut(peer) { LinkedHashMap() }.putIfAbsent(inner.id, DmView(inner.id, inner.from, tx.time, inner.text, inner.files, mine, inner.addedTo, inner.addedToName))
+            byPeer.getOrPut(peer) { LinkedHashMap() }.putIfAbsent(inner.id, DmView(inner.id, inner.from, tx.time, inner.text, inner.files, mine, inner.addedTo, inner.addedToName, inner.addedTopic))
         }
         val shared = orgs.filter { it.isMember(me.signPub) }.flatMapTo(HashSet()) { it.members.keys }
         return byPeer.map { (peer, msgs) ->

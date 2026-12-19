@@ -42,6 +42,11 @@ class Config(
     /** Detrás de un proxy (Caddy, nginx): tomar la IP de X-Forwarded-For para el límite. */
     val behindProxy: Boolean = env("POLIS_PUENTE_PROXY") != "0",
     val waitSeconds: Long = 300,
+    /** Datos como mucho por sala (MB) y duración máxima (horas): que nadie lo use como túnel gratis. */
+    val maxMegabytes: Long = env("POLIS_PUENTE_MB_SALA")?.toLongOrNull() ?: 500,
+    val maxHours: Long = env("POLIS_PUENTE_HORAS")?.toLongOrNull() ?: 12,
+    /** Salas abiertas a la vez por dirección. */
+    val roomsPerIp: Int = env("POLIS_PUENTE_SALAS_IP")?.toIntOrNull() ?: 5,
 )
 
 private fun env(k: String): String? = System.getenv(k)?.takeIf { it.isNotBlank() }
@@ -50,11 +55,13 @@ private class Room {
     val web = CompletableDeferred<DefaultWebSocketServerSession>()
     val phone = CompletableDeferred<DefaultWebSocketServerSession>()
     val taken = AtomicInteger(0) // bit 1: web, bit 2: móvil
+    val bytes = java.util.concurrent.atomic.AtomicLong(0)
 }
 
 class Relay(private val cfg: Config) {
     private val rooms = ConcurrentHashMap<String, Room>()
     private val hits = ConcurrentHashMap<String, Pair<Long, Int>>()
+    private val openByIp = ConcurrentHashMap<String, AtomicInteger>()
     private val roomId = Regex("^[A-Za-z0-9_-]{22}$")
     val activeRooms: Int get() = rooms.size
 
@@ -81,7 +88,14 @@ class Relay(private val cfg: Config) {
                 val ip = if (cfg.behindProxy) call.request.headers["X-Forwarded-For"]?.substringBefore(',')?.trim() ?: call.request.origin.remoteHost
                     else call.request.origin.remoteHost
                 // La IP solo se usa, resumida y en memoria, para el límite de conexiones por minuto.
-                if (!allow(ip.hashCode().toString())) return@webSocket close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "Demasiadas conexiones"))
+                val ipKey = ip.hashCode().toString()
+                if (!allow(ipKey)) return@webSocket close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "Demasiadas conexiones"))
+                val open = openByIp.computeIfAbsent(ipKey) { AtomicInteger(0) }
+                if (open.incrementAndGet() > cfg.roomsPerIp) {
+                    open.decrementAndGet()
+                    return@webSocket close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "Demasiadas sesiones abiertas"))
+                }
+                try {
                 if (!roomId.matches(id) || (role != "web" && role != "phone")) return@webSocket close(CloseReason(CloseReason.Codes.CANNOT_ACCEPT, "Sala no válida"))
                 if (role == "web" && cfg.origins.isNotEmpty() && call.request.headers["Origin"]?.trimEnd('/') !in cfg.origins) {
                     return@webSocket close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Web no autorizada"))
@@ -98,13 +112,22 @@ class Relay(private val cfg: Config) {
                 try {
                     val partner = withTimeoutOrNull(cfg.waitSeconds * 1000) { other.await() }
                         ?: return@webSocket close(CloseReason(CloseReason.Codes.NORMAL, "Nadie ha escaneado el código"))
-                    for (frame in incoming) {
-                        if (frame is Frame.Binary) partner.send(Frame.Binary(true, frame.readBytes()))
+                    val limit = cfg.maxMegabytes * 1024 * 1024
+                    withTimeoutOrNull(cfg.maxHours * 3600_000) {
+                        for (frame in incoming) {
+                            if (frame !is Frame.Binary) continue
+                            val data = frame.readBytes()
+                            if (room.bytes.addAndGet(data.size.toLong()) > limit) break
+                            partner.send(Frame.Binary(true, data))
+                        }
                     }
                 } finally {
                     rooms.remove(id, room)
-                    if (other.isCompleted) runCatching { other.getCompleted().close(CloseReason(CloseReason.Codes.NORMAL, "El otro extremo se ha ido")) }
+                    if (other.isCompleted) runCatching { other.getCompleted().close(CloseReason(CloseReason.Codes.NORMAL, "Sesión terminada")) }
                     else other.cancel()
+                }
+                } finally {
+                    if (open.decrementAndGet() <= 0) openByIp.remove(ipKey, open)
                 }
             }
         }
