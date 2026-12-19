@@ -186,11 +186,7 @@ fun MainScreen(ui: Ui, screen: Screen) {
         containerColor = Color.White,
         topBar = {
             TopAppBar(
-                title = { Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(ui.platform.logo, null, Modifier.size(26.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Polis", fontWeight = FontWeight.Bold)
-                } },
+                title = { AppMenu(ui) },
                 actions = { Text("@${ui.st.identity?.handle}", modifier = Modifier.padding(end = 16.dp), style = MaterialTheme.typography.labelLarge) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White),
             )
