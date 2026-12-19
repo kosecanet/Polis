@@ -1,5 +1,5 @@
 # Cambia el dominio por el tuyo.
-puente.tudominio.es {
+polis.canetloroig.info {
 	# Sin registros de acceso.
 	log {
 		output discard
