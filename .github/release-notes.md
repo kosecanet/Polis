@@ -13,6 +13,8 @@ Versión de pruebas de Polis, firmada con la clave definitiva del proyecto.
 
 La pestaña *Red* muestra los nodos conectados. Si no se encuentran solos, añade a mano la dirección `ip:puerto` que aparece en *Mis direcciones* del otro móvil.
 
+**Novedades 0.16.2:** la copia de seguridad puede incluir los adjuntos de tus notas (opción marcada por defecto), así al restaurarla en otro móvil no se pierde nada.
+
 **Novedades 0.16.1:** al tocar el logo de arriba se ve la versión y se puede buscar o instalar la actualización. Arreglada la actualización automática en móviles Xiaomi, Redmi y POCO (fallaba con «INSTALL_FAILED_ABORTED: Permission denied»): allí se usa el instalador del sistema.
 
 **Novedades 0.16.0:** Polis en el navegador. Abre https://kosecanet.github.io/Polis/ en el ordenador y escanea el código desde *Seguridad → Navegador → Vincular navegador*. La web es solo una pantalla de tu móvil: no tiene tus claves ni guarda nada en el ordenador; todo va cifrado de punta a punta entre navegador y móvil, y el puente que los une solo ve datos cifrados (el móvil se conecta a él por Tor). Desde la web: mensajes, organizaciones, mesas de debate, votaciones y páginas; tus notas solo si lo activas. La sesión se cierra sola tras 30 minutos sin uso y se puede cerrar desde el móvil. El puente es un programa pequeño para tu servidor (*polis-puente*, con Docker). Además, a partir de esta versión las actualizaciones automáticas funcionan también desde la 0.15.0.

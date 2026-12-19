@@ -30,6 +30,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -568,6 +569,8 @@ private fun NetworkTab(ui: Ui) {
 fun BackupDialog(ui: Ui, onDismiss: () -> Unit) {
     var p1 by remember { mutableStateOf("") }
     var p2 by remember { mutableStateOf("") }
+    val filesSize = remember { ui.node.notesFilesSize() }
+    var withFiles by remember { mutableStateOf(true) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Copia de seguridad") },
@@ -575,13 +578,18 @@ fun BackupDialog(ui: Ui, onDismiss: () -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(p1, { p1 = it }, label = { Text("Contraseña (mín. 8)") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
                 OutlinedTextField(p2, { p2 = it }, label = { Text("Repítela") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
+                Hint("Incluye tu identidad y el texto de tus notas.")
+                if (filesSize > 0) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(withFiles, { withFiles = it })
+                    Text("Incluir los adjuntos de mis notas (${(filesSize + 1023) / 1024} KB)", style = MaterialTheme.typography.bodyMedium)
+                }
                 Hint("Si olvidas la contraseña, la copia no se puede abrir. Nadie puede recuperarla.")
             }
         },
         confirmButton = {
             TextButton(onClick = {
                 ui.act {
-                    val data = ui.node.exportBackup(p1)
+                    val data = ui.node.exportBackup(p1, includeFiles = withFiles)
                     val name = "polis-${ui.st.identity?.handle}.polis"
                     if (ui.platform.saveFile(name, "application/octet-stream", data.encodeToByteArray())) ui.snackbar.showSnackbar("Copia guardada")
                     onDismiss()

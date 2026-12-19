@@ -60,9 +60,14 @@ data class NodeState(
 @Serializable
 data class BackupFile(
     val polisBackup: Int = 1, val salt: String, val n: Int, val r: Int, val p: Int, val box: String,
-    /** Notas personales (texto; los adjuntos no van en la copia). */
+    /** Notas personales (texto y referencias de sus adjuntos). */
     val notes: String = "",
+    /** Adjuntos de las notas (sus trozos, tal cual están cifrados en el móvil), si se pidió incluirlos. */
+    val files: String = "",
 )
+
+@Serializable
+private data class BackupChunk(val id: String, val data: String)
 
 /**
  * Nodo Polis: mantiene el tangle local, aplica las acciones del usuario publicando
@@ -437,7 +442,7 @@ class PolisNode(
     }
 
     /** Copia de seguridad de la identidad (claves incluidas) cifrada con contraseña (scrypt + ChaCha20-Poly1305). */
-    suspend fun exportBackup(password: String): String {
+    suspend fun exportBackup(password: String, includeFiles: Boolean = false): String {
         require(password.length >= 8) { "La contraseña debe tener al menos 8 caracteres" }
         val json = mutex.withLock { encodeJson(Identity.serializer(), requireIdentity()) }
         val notes = encodeJson(ListSerializer(Note.serializer()), state.value.notes)
@@ -446,7 +451,12 @@ class PolisNode(
             val key = Crypto.scrypt(password.utf8(), salt, 32768, 8, 1, 32)
             val box = SecretBox.seal(key, json.utf8(), "polis-backup".utf8())
             val notesBox = SecretBox.seal(key, Pack.z(notes.utf8()), "polis-backup-notas".utf8())
-            encodeJson(BackupFile.serializer(), BackupFile(1, salt.b64(), 32768, 8, 1, box.b64(), notesBox.b64()))
+            val filesBox = if (!includeFiles) "" else {
+                val ids = state.value.notes.flatMap { n -> n.files.flatMap { it.chunks } }.distinct()
+                val chunks = ids.mapNotNull { id -> storage.getChunk(id)?.let { BackupChunk(id, it.b64()) } }
+                SecretBox.seal(key, encodeJson(ListSerializer(BackupChunk.serializer()), chunks).utf8(), "polis-backup-adjuntos".utf8()).b64()
+            }
+            encodeJson(BackupFile.serializer(), BackupFile(1, salt.b64(), 32768, 8, 1, box.b64(), notesBox.b64(), filesBox))
         }
     }
 
@@ -458,8 +468,14 @@ class PolisNode(
         val (json, notesJson) = withContext(Dispatchers.Default) {
             val key = Crypto.scrypt(password.utf8(), file.salt.unb64(), file.n, file.r, file.p, 32)
             val id = SecretBox.open(key, file.box.unb64(), "polis-backup".utf8())
-            val notes = if (file.notes.isBlank()) null
+            val notes = if (file.notes.isBlank() || id == null) null
                 else runCatching { Pack.unz(SecretBox.open(key, file.notes.unb64(), "polis-backup-notas".utf8())) }.getOrNull()
+            // Adjuntos de las notas: sus trozos vuelven tal cual (se comprueban al abrir cada archivo).
+            if (file.files.isNotBlank() && id != null) {
+                runCatching { SecretBox.open(key, file.files.unb64(), "polis-backup-adjuntos".utf8()) }.getOrNull()
+                    ?.let { decodeOrNull(ListSerializer(BackupChunk.serializer()), it.decodeToString()) }
+                    ?.forEach { c -> if (c.id.length == 64) runCatching { storage.putChunk(c.id, c.data.unb64()) } }
+            }
             id to notes
         }
         if (json == null) error("Contraseña incorrecta")
@@ -784,6 +800,9 @@ class PolisNode(
     }
 
     suspend fun deleteNote(id: String) = saveNotes(state.value.notes.filter { it.id != id })
+
+    /** Lo que ocupan los adjuntos de mis notas (para avisar al hacer la copia de seguridad). */
+    fun notesFilesSize(): Long = state.value.notes.sumOf { n -> n.files.sumOf { it.size } }
 
     private suspend fun saveNotes(notes: List<Note>) {
         mutex.withLock { storage.saveNotes(encodeJson(ListSerializer(Note.serializer()), notes)) }
