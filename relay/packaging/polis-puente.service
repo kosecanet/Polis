@@ -1,0 +1,31 @@
+[Unit]
+Description=Puente de Polis (navegador <-> móvil, cifrado de punta a punta)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/default/polis-puente
+Environment=JAVA_HOME=/opt/polis-puente/runtime
+ExecStart=/opt/polis-puente/bin/polis-puente
+DynamicUser=yes
+Restart=on-failure
+RestartSec=5
+# Sin registros: el puente no escribe nada.
+StandardOutput=null
+StandardError=journal
+# Aislamiento.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

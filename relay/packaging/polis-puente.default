@@ -1,0 +1,14 @@
+# Ajustes del puente de Polis. Tras cambiarlos: sudo systemctl restart polis-puente
+
+# Puerto local. El puente escucha solo en esta máquina (127.0.0.1); tu servidor web
+# (nginx, Apache o Caddy) lo publica con HTTPS en https://tu-dominio/ws
+POLIS_PUENTE_PUERTO=8787
+POLIS_PUENTE_DIRECCION=127.0.0.1
+
+# Webs que pueden usar el puente (separadas por comas).
+POLIS_PUENTE_ORIGENES=https://kosecanet.github.io
+
+# Detrás de un servidor web: la IP del visitante viene en X-Forwarded-For (solo para limitar conexiones por minuto).
+POLIS_PUENTE_PROXY=1
+POLIS_PUENTE_POR_MINUTO=30
+POLIS_PUENTE_SALAS=2000

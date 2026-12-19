@@ -21,6 +21,15 @@ jobs:
         run: |
           ./gradlew --no-daemon :relay:test --rerun
           node web/test/vectors.mjs --check
+      - name: Paquete Debian del puente (instalar y arrancar)
+        run: |
+          ./gradlew --no-daemon :relay:installDist
+          relay/packaging/build-deb.sh 0.0.0
+          sudo dpkg -i polis-puente_0.0.0_amd64.deb
+          sleep 5
+          systemctl is-active polis-puente
+          curl -fsS http://127.0.0.1:8787/ | grep "Puente de Polis"
+          sudo dpkg -r polis-puente
       - name: Prueba con la DHT pública real (informativa)
         continue-on-error: true
         env:

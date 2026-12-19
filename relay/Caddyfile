@@ -4,5 +4,5 @@ puente.tudominio.es {
 	log {
 		output discard
 	}
-	reverse_proxy puente:8080
+	reverse_proxy puente:8787
 }

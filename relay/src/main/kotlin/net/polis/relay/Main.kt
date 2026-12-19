@@ -30,7 +30,9 @@ import kotlin.time.Duration.Companion.seconds
  * aquí solo pasan bytes ilegibles. No guarda nada en disco ni registra contenido ni direcciones.
  */
 class Config(
-    val port: Int = env("POLIS_PUENTE_PUERTO")?.toIntOrNull() ?: 8080,
+    val port: Int = env("POLIS_PUENTE_PUERTO")?.toIntOrNull() ?: 8787,
+    /** Por defecto solo escucha en la propia máquina: se publica a través del servidor web (nginx, Apache, Caddy). */
+    val host: String = env("POLIS_PUENTE_DIRECCION") ?: "127.0.0.1",
     /** Webs que pueden usar el puente (cabecera Origin). Vacío = cualquiera. */
     val origins: Set<String> = (env("POLIS_PUENTE_ORIGENES") ?: "https://kosecanet.github.io")
         .split(',').map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() }.toSet(),
@@ -111,6 +113,6 @@ class Relay(private val cfg: Config) {
 
 fun main() {
     val cfg = Config()
-    println("Puente de Polis escuchando en el puerto ${cfg.port} (webs permitidas: ${cfg.origins.ifEmpty { setOf("cualquiera") }.joinToString()})")
-    embeddedServer(CIO, port = cfg.port, host = "0.0.0.0") { Relay(cfg).install(this) }.start(wait = true)
+    println("Puente de Polis escuchando en ${cfg.host}:${cfg.port} (webs permitidas: ${cfg.origins.ifEmpty { setOf("cualquiera") }.joinToString()})")
+    embeddedServer(CIO, port = cfg.port, host = cfg.host) { Relay(cfg).install(this) }.start(wait = true)
 }

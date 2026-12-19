@@ -9,6 +9,6 @@ FROM eclipse-temurin:17-jre
 RUN useradd -r -u 10001 polis
 COPY --from=build /src/relay/build/install/polis-puente /opt/polis-puente
 USER polis
-ENV POLIS_PUENTE_PUERTO=8080
-EXPOSE 8080
+ENV POLIS_PUENTE_PUERTO=8787 POLIS_PUENTE_DIRECCION=0.0.0.0
+EXPOSE 8787
 ENTRYPOINT ["/opt/polis-puente/bin/polis-puente"]
