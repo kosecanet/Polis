@@ -339,6 +339,13 @@ class MainActivity : FragmentActivity(), PlatformActions {
 
     // ---------------------------------------------------------------- segundo plano
 
+    override val webSessions: StateFlow<List<net.polis.core.WebSessionInfo>> get() = app.web.sessions
+    override suspend fun openWebSession(qr: String) { app.web.open(qr) }
+    override fun closeWebSession(id: String) = app.web.close(id)
+    override fun closeAllWebSessions() = app.web.closeAll()
+    override val webNotes: StateFlow<Boolean> get() = app.webNotes
+    override fun setWebNotes(on: Boolean) = app.setWebNotes(on)
+
     override val updateState: StateFlow<UpdateState> get() = app.updater.state
     override fun checkUpdate() = app.updater.checkNow()
     override fun installUpdate() = app.updater.installNow()

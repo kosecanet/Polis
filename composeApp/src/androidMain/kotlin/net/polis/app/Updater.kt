@@ -92,7 +92,12 @@ class Updater(private val app: PolisApplication) {
         _state.update { it.copy(checking = true, message = "") }
         try {
             val proxy = proxy() ?: error("Esperando a que Tor esté listo")
-            val json = Json.parseToJsonElement(get(LATEST, proxy).decodeToString()).jsonObject
+            // La versión publicada más alta (también si estuviera marcada como "pre-release").
+            val json = Json.parseToJsonElement(get(RELEASES, proxy).decodeToString()).jsonArray.map { it.jsonObject }
+                .filter { it["draft"]?.jsonPrimitive?.content != "true" }
+                .maxWithOrNull { a, b -> val x = a["tag_name"]?.jsonPrimitive?.content?.removePrefix("v").orEmpty(); val y = b["tag_name"]?.jsonPrimitive?.content?.removePrefix("v").orEmpty()
+                    if (isNewer(x, y)) 1 else if (isNewer(y, x)) -1 else 0 }
+                ?: error("No hay versiones publicadas")
             val tag = json["tag_name"]?.jsonPrimitive?.content?.removePrefix("v") ?: error("Respuesta inesperada de GitHub")
             val assets = json["assets"]?.jsonArray.orEmpty().map { it.jsonObject }
             fun url(suffix: String) = assets.firstOrNull { it["name"]?.jsonPrimitive?.content?.endsWith(suffix) == true }
@@ -268,7 +273,7 @@ class Updater(private val app: PolisApplication) {
     }
 
     companion object {
-        private const val LATEST = "https://api.github.com/repos/kosecanet/Polis/releases/latest"
+        private const val RELEASES = "https://api.github.com/repos/kosecanet/Polis/releases?per_page=10"
         private const val CHANNEL = "updates"
         private const val NOTIFICATION_ID = 4242
         private const val MAX_APK = 200L * 1024 * 1024

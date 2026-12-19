@@ -34,6 +34,15 @@ class PolisApplication : Application() {
         private set
     lateinit var updater: Updater
         private set
+    lateinit var web: net.polis.core.WebSessions
+        private set
+    /** Mostrar mis notas en la web (desactivado por defecto: lo local no sale del móvil). */
+    val webNotes = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    fun setWebNotes(on: Boolean) {
+        getSharedPreferences("polis", MODE_PRIVATE).edit().putBoolean("web_notes", on).apply()
+        webNotes.value = on
+    }
     /** Descubrimiento global en el tablón público (activado por defecto). */
     val globalDiscovery = kotlinx.coroutines.flow.MutableStateFlow(true)
 
@@ -65,6 +74,14 @@ class PolisApplication : Application() {
         node.start()
         tor.start()
         updater = Updater(this).also { it.start() }
+        webNotes.value = prefs.getBoolean("web_notes", false)
+        val fmt = java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale("es", "ES"))
+        web = net.polis.core.WebSessions(
+            node, CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            connect = { url -> OkHttpBridgeSocket.connect(this, url) },
+            time = { t -> synchronized(fmt) { fmt.format(java.util.Date(t)) } },
+            showNotes = { webNotes.value },
+        )
         lock = AppLock(this)
         background = BackgroundController(this)
         background.refresh()

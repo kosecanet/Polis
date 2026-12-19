@@ -1,0 +1,43 @@
+name: web
+
+# Publica la web (carpeta web/) en GitHub Pages: https://kosecanet.github.io/Polis/
+on:
+  push:
+    branches: [main]
+    paths: [web/**, .github/workflows/pages.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Comprobar el cifrado de la web
+        run: node web/test/vectors.mjs --check
+      - name: Preparar
+        run: |
+          mkdir -p _site
+          cp web/index.html web/app.js web/crypto.js web/config.js web/vendor.js web/style.css web/logo.png web/LICENCIAS-TERCEROS.txt _site/
+          # Huella de los archivos, para comprobar que lo publicado es lo del código.
+          (cd _site && sha256sum * > huellas.txt)
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4

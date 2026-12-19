@@ -20,8 +20,8 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
-      - name: Tests del núcleo
-        run: ./gradlew --no-daemon :core:jvmTest --rerun
+      - name: Tests del núcleo y del puente
+        run: ./gradlew --no-daemon :core:jvmTest :relay:test --rerun
       - name: Leer versión
         run: echo "VERSION=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_ENV"
       - name: Clave de firma
@@ -46,12 +46,16 @@ jobs:
           cp composeApp/build/outputs/apk/release/composeApp-release.apk "polis-$VERSION.apk"
           sha256sum "polis-$VERSION.apk" > "polis-$VERSION.apk.sha256"
           rm -f "$RUNNER_TEMP/polis.jks"
+      - name: Compilar el puente
+        run: |
+          ./gradlew --no-daemon :relay:distZip
+          cp relay/build/distributions/polis-puente.zip "polis-puente-$VERSION.zip"
       - name: Publicar release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$VERSION" "polis-$VERSION.apk" "polis-$VERSION.apk.sha256" \
+          gh release create "v$VERSION" "polis-$VERSION.apk" "polis-$VERSION.apk.sha256" "polis-puente-$VERSION.zip" \
             --target "$GITHUB_SHA" \
             --title "Polis $VERSION ($SIGNING)" \
-            --prerelease \
+            --latest \
             --notes-file .github/release-notes.md

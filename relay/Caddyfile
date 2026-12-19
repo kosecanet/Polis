@@ -1,0 +1,8 @@
+# Cambia el dominio por el tuyo.
+puente.tudominio.es {
+	# Sin registros de acceso.
+	log {
+		output discard
+	}
+	reverse_proxy puente:8080
+}

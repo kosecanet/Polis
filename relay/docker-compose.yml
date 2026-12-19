@@ -1,0 +1,27 @@
+# Puente de Polis con HTTPS automático (Caddy + Let's Encrypt).
+# 1) Apunta tu dominio (p. ej. puente.tudominio.es) a este servidor.
+# 2) Cambia PUENTE_DOMINIO abajo y en Caddyfile.
+# 3) docker compose up -d   (desde la carpeta relay/ del repositorio)
+services:
+  puente:
+    build:
+      context: ..
+      dockerfile: relay/Dockerfile
+    restart: unless-stopped
+    environment:
+      POLIS_PUENTE_ORIGENES: "https://kosecanet.github.io"
+      POLIS_PUENTE_PROXY: "1"
+    # Sin registros: el puente no escribe nada.
+    logging:
+      driver: none
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    logging:
+      driver: none
+volumes:
+  caddy_data:

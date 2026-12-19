@@ -1,0 +1,131 @@
+package net.polis.relay
+
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
+import io.ktor.client.plugins.websocket.webSocketSession
+import io.ktor.client.request.header
+import io.ktor.server.cio.CIO as ServerCIO
+import io.ktor.server.engine.embeddedServer
+import io.ktor.websocket.Frame
+import io.ktor.websocket.readBytes
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.ClosedReceiveChannelException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import net.polis.core.BridgeSocket
+import net.polis.core.Crypto
+import net.polis.core.MemoryStorage
+import net.polis.core.PolisJson
+import net.polis.core.PolisNode
+import net.polis.core.TcpTransport
+import net.polis.core.WebBridge
+import net.polis.core.WebSessions
+import net.polis.core.b64
+import net.polis.core.utf8
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlin.test.fail
+import io.ktor.client.engine.cio.CIO as ClientCIO
+import io.ktor.client.plugins.websocket.WebSockets as ClientWebSockets
+
+/** El puente une navegador y móvil, solo ve datos cifrados y aplica sus reglas. */
+class RelayTest {
+    private val port = 47711
+    private val origin = "https://kosecanet.github.io"
+    private val client = HttpClient(ClientCIO) { install(ClientWebSockets) }
+
+    private class KtorSocket(val s: DefaultClientWebSocketSession) : BridgeSocket {
+        override suspend fun send(bytes: ByteArray) = s.send(Frame.Binary(true, bytes))
+        override suspend fun receive(): ByteArray? = try {
+            while (true) { val f = s.incoming.receive(); if (f is Frame.Binary) return f.readBytes() }
+            @Suppress("UNREACHABLE_CODE") null
+        } catch (_: ClosedReceiveChannelException) { null }
+        override fun close() { runCatching { runBlocking { s.close() } } }
+    }
+
+    /** El navegador, hecho a mano con las mismas cuentas que web/crypto.js. */
+    private class Web(val s: DefaultClientWebSocketSession, val priv: ByteArray, val inv: WebBridge.Invite) {
+        var keys: WebBridge.Keys? = null
+        var rx = 0L
+        var tx = 0L
+        suspend fun next(): JsonObject {
+            val f = s.incoming.receive() as Frame.Binary
+            var data = f.readBytes()
+            if (keys == null) {
+                val phonePub = data.copyOfRange(0, 32)
+                keys = WebBridge.deriveKeys(Crypto.x25519(priv, phonePub), inv, phonePub)
+                data = data.copyOfRange(32, data.size)
+            }
+            val plain = Crypto.aeadDecrypt(keys!!.send, WebBridge.nonce(rx++), data, ByteArray(0)) ?: fail("no se puede descifrar")
+            return PolisJson.parseToJsonElement(plain.decodeToString()).jsonObject
+        }
+        suspend fun send(o: JsonObject) = s.send(Frame.Binary(true, Crypto.aeadEncrypt(keys!!.receive, WebBridge.nonce(tx++), o.toString().utf8(), ByteArray(0))))
+        suspend fun html(contains: String): String {
+            withTimeout(20_000) {
+                while (true) { val m = next(); if (m["t"]?.jsonPrimitive?.content == "html") { val h = m["html"]!!.jsonPrimitive.content; if (contains in h) return@withTimeout h } }
+            }
+            error("inalcanzable")
+        }
+    }
+
+    @Test
+    fun webAndPhoneTalkThroughTheRelay() = runBlocking {
+        val server = embeddedServer(ServerCIO, port = port, host = "127.0.0.1") { Relay(Config(port = port, origins = setOf(origin), behindProxy = false)).install(this) }.start(wait = false)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val node = PolisNode(MemoryStorage(), TcpTransport(47712), null, scope)
+        try {
+            withTimeout(120_000) {
+                node.start()
+                while (!node.state.value.ready) delay(50)
+                node.createIdentity("puente_prueba")
+                node.addNote("Nota solo del móvil")
+                val relay = "ws://127.0.0.1:$port/ws"
+
+                // Una web que no es la autorizada no puede abrir sala.
+                val evil = client.webSocketSession("$relay/${"A".repeat(22)}?r=web") { header("Origin", "https://malo.example") }
+                assertTrue(runCatching { evil.incoming.receive() }.isFailure, "El puente rechaza otras webs")
+
+                // El navegador abre la sala y enseña el QR.
+                val kp = Crypto.x25519KeyPair()
+                val room = Crypto.randomBytes(16); val secret = Crypto.randomBytes(16)
+                val qr = "POLISWEB1|$relay|${room.b64().trimEnd('=')}|${kp.public.b64().trimEnd('=')}|${secret.b64().trimEnd('=')}"
+                val inv = WebBridge.Invite.parse(qr)!!
+                val webSock = client.webSocketSession("$relay/${inv.roomId}?r=web") { header("Origin", origin) }
+                val web = Web(webSock, kp.private, inv)
+
+                // El móvil escanea el QR.
+                val sessions = WebSessions(node, scope, { url -> KtorSocket(client.webSocketSession(url)) }, { it.toString() }, { true })
+                sessions.open(qr)
+                assertEquals("hello", web.next()["t"]!!.jsonPrimitive.content)
+                web.html("Mensajes")
+                web.send(buildJsonObject { put("t", "act"); put("a", "nav"); put("v", buildJsonObject { put("to", "notes") }) })
+                web.html("Nota solo del móvil")
+                // Una nota escrita desde la web se guarda en el móvil.
+                web.send(buildJsonObject { put("t", "act"); put("a", "add-note"); put("v", buildJsonObject { put("text", "Desde el navegador") }) })
+                web.html("Desde el navegador")
+                assertTrue(node.state.value.notes.any { it.text == "Desde el navegador" })
+                assertEquals(1, sessions.sessions.value.size)
+
+                // Cerrar desde el móvil corta la web.
+                sessions.closeAll()
+                assertTrue(runCatching { withTimeout(10_000) { while (true) web.next() } }.isFailure)
+
+                // El móvil no puede entrar en una sala que no existe.
+                val ghost = client.webSocketSession("$relay/${"B".repeat(22)}?r=phone")
+                assertTrue(runCatching { ghost.incoming.receive() }.isFailure)
+            }
+        } finally {
+            node.stop(); scope.cancel(); server.stop(500, 1000); client.close()
+        }
+    }
+}

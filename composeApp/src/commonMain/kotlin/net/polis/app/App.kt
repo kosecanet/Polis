@@ -126,6 +126,13 @@ interface PlatformActions {
     fun setGlobalDiscovery(enabled: Boolean)
     val torEnabled: StateFlow<Boolean>
     fun setTor(enabled: Boolean)
+    /** Sesiones abiertas desde el navegador (la web es una pantalla del móvil). */
+    val webSessions: StateFlow<List<net.polis.core.WebSessionInfo>>
+    suspend fun openWebSession(qr: String)
+    fun closeWebSession(id: String)
+    fun closeAllWebSessions()
+    val webNotes: StateFlow<Boolean>
+    fun setWebNotes(on: Boolean)
     /** Actualizaciones desde GitHub. */
     val updateState: StateFlow<UpdateState>
     fun checkUpdate()

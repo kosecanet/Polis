@@ -1,0 +1,14 @@
+{
+  "qr": "POLISWEB1|wss://puente.example.org/ws|ABEiM0RVZneImaq7zN3u_w|43EthRoOXXm4McXjSrIrQaGYFx3iCbi4-sojoRxiSFk|Dw4NDAsKCQgHBgUEAwIBAA",
+  "roomId": "ABEiM0RVZneImaq7zN3u_w",
+  "webPub": "43EthRoOXXm4McXjSrIrQaGYFx3iCbi4-sojoRxiSFk",
+  "secret": "Dw4NDAsKCQgHBgUEAwIBAA",
+  "phonePriv": "yM3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3NzU0",
+  "phonePub": "tb6oI9nJ_1dgkcVLfFlsCuKWiE8OFQKQ6IRV1_umEm8",
+  "fromPhone": "I3J0CI6G7_l9oq_ukE9hXaJCBaVEAweRA75JxYKGTT8",
+  "toPhone": "bVnN5edYIWXzpRR-GxgDyiqcPNzjDcfyYLTJEGW1l14",
+  "helloPlain": "{\"t\":\"hello\",\"v\":1}",
+  "hello": "SKvj3dsXNU-AR-_BotrpX-yb9IVbc_yNGJKE_iFE9uLUBLM",
+  "act": "yvr3xvqrgy16hizzEI23HTaQUhFjzCgcr3kKdCUoKxR0q_x52c4z7SN9gZDhL0H00HmI9-w2Bw",
+  "actPlain": "{\"t\":\"act\",\"a\":\"nav\",\"v\":{\"to\":\"orgs\"}}"
+}

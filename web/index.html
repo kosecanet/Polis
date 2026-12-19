@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Sin scripts en línea, sin recursos de fuera y sin conexiones salvo al puente. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src wss: ws:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Polis</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="logo.png">
+</head>
+<body>
+<div id="pair">
+  <img src="logo.png" alt="" class="logo">
+  <h1>Polis en el navegador</h1>
+  <p>Abre Polis en tu móvil → <b>Seguridad → Navegador → Vincular</b> y escanea este código.</p>
+  <div id="qr"></div>
+  <p id="status" class="hint">Preparando…</p>
+  <details><summary>¿Qué es esto?</summary>
+    <p class="hint">Esta página es solo una pantalla de tu móvil: no guarda nada en este ordenador ni tiene ninguna clave tuya.
+    Todo va cifrado de punta a punta entre este navegador y tu móvil; el puente que los une solo ve datos cifrados.
+    Al cerrar la pestaña la sesión termina. El móvil debe estar encendido y conectado.</p>
+  </details>
+</div>
+<div id="app" hidden></div>
+<div id="toast" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
