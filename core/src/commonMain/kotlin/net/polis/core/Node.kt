@@ -1246,8 +1246,9 @@ class PolisNode(
         // Los nodos se identifican con la clave del dispositivo: no se sabe qué @usuario hay detrás.
         val list = channelsLock.withLock { channels.values.map { PeerInfo(it.peerId, "nodo ${shortId(it.peerId)}", it.remote.toString()) } }
         val known = mutex.withLock { knownAddresses.toList() }
-        if (list.isEmpty()) syncedTopics = emptySet()
+        // Lo que ya se tuvo al día no se olvida por un corte breve: al volver a haber nodos, vuelve a valer.
         _state.update { it.copy(peers = list, knownAddresses = known, synced = it.synced && list.isNotEmpty()) }
+        if (list.isNotEmpty() && !state.value.synced) updateSynced()
     }
 
     // ------------------------------------------------------------------ temas
@@ -1389,7 +1390,8 @@ class PolisNode(
     /** Sincronizado = tengo al día el cubo de mi @usuario (o, sin identidad, alguno). */
     private suspend fun updateSynced() {
         val me = identity
-        val now = if (me != null) Topics.user(me.handle) in syncedTopics else syncedTopics.isNotEmpty()
+        val now = state.value.peers.isNotEmpty() &&
+            (if (me != null) Topics.user(me.handle) in syncedTopics else syncedTopics.isNotEmpty())
         if (now && !state.value.synced) {
             _state.update { it.copy(synced = true) }
             // Recién sincronizado: si el @usuario aún no está publicado, se comprueba y se publica ya.

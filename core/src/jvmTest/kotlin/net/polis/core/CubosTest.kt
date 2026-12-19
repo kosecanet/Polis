@@ -54,7 +54,8 @@ class CubosTest {
         } catch (e: Exception) {
             throw AssertionError("Tiempo agotado: $what\n" + nodes.joinToString("\n") {
                 val st = it.state.value
-                "tx=${st.txCount} synced=${st.synced} peers=${st.peers.size} custodia=${st.identity?.custody} users=${st.registry.users.size} ${st.netLog.takeLast(6)}"
+                "tx=${st.txCount} synced=${st.synced} peers=${st.peers.size} custodia=${st.identity?.custody} users=${st.registry.users.size} ${st.netLog.takeLast(6)}\n" +
+                    it.diagnosticsReport().lines().take(4).joinToString(" | ")
             }, e)
         }
     }
