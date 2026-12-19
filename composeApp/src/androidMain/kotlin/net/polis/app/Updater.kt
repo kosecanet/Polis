@@ -163,12 +163,35 @@ class Updater(private val app: PolisApplication) {
 
     /** ¿Puede instalarse sin preguntar? Android 12+ y Polis es quien la instaló (tras una primera actualización). */
     private fun canInstallSilently(): Boolean {
-        if (Build.VERSION.SDK_INT < 31) return false
+        if (Build.VERSION.SDK_INT < 31 || sessionBlocked) return false
         val installer = runCatching { app.packageManager.getInstallSourceInfo(app.packageName).installingPackageName }.getOrNull()
         return installer == app.packageName
     }
 
+    /**
+     * Las capas de Xiaomi (MIUI/HyperOS) rechazan las instalaciones por sesión de las apps
+     * ("INSTALL_FAILED_ABORTED: Permission denied"): allí se usa el instalador del sistema.
+     */
+    private val sessionBlocked: Boolean
+        get() = Build.MANUFACTURER.equals("Xiaomi", true) || Build.BRAND.lowercase() in setOf("xiaomi", "redmi", "poco")
+
     private fun install(file: File) {
+        if (sessionBlocked) { installWithSystemInstaller(file); return }
+        installWithSession(file)
+    }
+
+    /** Abre el instalador del sistema con el APK (pide confirmar; funciona también en Xiaomi). */
+    private fun installWithSystemInstaller(file: File) {
+        val uri = androidx.core.content.FileProvider.getUriForFile(app, "${app.packageName}.files", file)
+        @Suppress("DEPRECATION")
+        val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+        app.startActivity(intent)
+        _state.update { it.copy(message = "Confirma la instalación") }
+    }
+
+    private fun installWithSession(file: File) {
         val installer = app.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(app.packageName)
@@ -197,7 +220,15 @@ class Updater(private val app: PolisApplication) {
                 _state.update { it.copy(message = "Confirma la instalación") }
             }
             PackageInstaller.STATUS_SUCCESS -> _state.update { it.copy(message = "Actualizada") }
-            else -> _state.update { it.copy(message = "No se instaló: " + (intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "cancelada")) }
+            else -> {
+                val why = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "cancelada"
+                val file = File(dir, "polis.apk")
+                // Algunos móviles bloquean la instalación por sesión: se intenta con el instalador del sistema.
+                if (why.contains("Permission denied", true) && file.exists()) {
+                    runCatching { installWithSystemInstaller(file) }
+                        .onFailure { _state.update { s -> s.copy(message = "No se instaló: $why") } }
+                } else _state.update { it.copy(message = "No se instaló: $why") }
+            }
         }
     }
 
