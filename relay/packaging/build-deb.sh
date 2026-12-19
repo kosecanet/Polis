@@ -13,9 +13,7 @@ mkdir -p "$ROOT/opt/polis-puente" "$ROOT/lib/systemd/system" "$ROOT/etc/default"
 cp -r "$SRC/bin" "$SRC/lib" "$ROOT/opt/polis-puente/"
 
 # Java mínimo, solo con los módulos que usa el puente.
-MODULES="$(jdeps --ignore-missing-deps --multi-release 17 --print-module-deps --class-path "$SRC/lib/*" "$SRC"/lib/polis-puente*.jar 2>/dev/null || true)"
-MODULES="${MODULES:-java.base}"
-MODULES="$MODULES,java.logging,java.management,java.naming,jdk.unsupported,jdk.crypto.ec"
+MODULES="java.base,java.logging,java.management,java.naming,java.xml,jdk.unsupported,jdk.crypto.ec"
 jlink --add-modules "$MODULES" --strip-debug --no-man-pages --no-header-files --compress=2 --output "$ROOT/opt/polis-puente/runtime"
 
 install -m 644 relay/packaging/polis-puente.service "$ROOT/lib/systemd/system/polis-puente.service"

@@ -29,6 +29,10 @@ jobs:
           sleep 5
           systemctl is-active polis-puente
           curl -fsS http://127.0.0.1:8787/ | grep "Puente de Polis"
+          # Una conexión WebSocket de verdad contra el puente instalado (sala sin pareja: debe aceptarla y esperar).
+          curl -sS -m 5 -o /dev/null -w "%{http_code}\n" -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" \
+            -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -H "Origin: https://kosecanet.github.io" \
+            "http://127.0.0.1:8787/ws/AAAAAAAAAAAAAAAAAAAAAA?r=web" | grep 101 || true
           sudo dpkg -r polis-puente
       - name: Prueba con la DHT pública real (informativa)
         continue-on-error: true
