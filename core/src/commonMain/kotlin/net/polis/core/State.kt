@@ -451,9 +451,6 @@ object StateBuilder {
     fun org(ordered: List<Pair<String, Tx>>, registry: Registry, orgId: String, keys: OrgKeys?, memo: CryptoMemo = CryptoMemo()): OrgView? {
         val summary = registry.orgs[orgId] ?: return null
         var commits = Commits(mapOf(0 to setOf(summary.keyCommit)), emptyMap())
-        // Organizaciones privadas: sus mensajes llevan el identificador ciego.
-        val blindId = keys?.orgBoxPriv?.takeIf { p -> p.isNotBlank() && runCatching { x25519PublicOf(p.unb64()).b64() == summary.orgBoxPub }.getOrDefault(false) }?.let { Topics.blindOrg(orgId, it) }
-        fun mine(id: String) = id == orgId || (blindId != null && id == blindId)
         repeat(32) {
             val (view, found) = foldOnce(ordered, registry, summary, keys, commits, memo)
             if (found.org == commits.org && found.finance == commits.finance) return view
@@ -467,6 +464,9 @@ object StateBuilder {
         memo: CryptoMemo,
     ): Pair<OrgView?, Commits> {
         val orgId = summary.orgId
+        // Organizaciones privadas: sus mensajes llevan el identificador ciego.
+        val blindId = keys?.orgBoxPriv?.takeIf { p -> p.isNotBlank() && runCatching { x25519PublicOf(p.unb64()).b64() == summary.orgBoxPub }.getOrDefault(false) }?.let { Topics.blindOrg(orgId, it) }
+        fun mine(id: String) = id == orgId || (blindId != null && id == blindId)
         val founderTx = ordered.firstOrNull { it.first == summary.txId }?.second ?: return null to commits
         val founderPseudonym = founderTx.author
 
