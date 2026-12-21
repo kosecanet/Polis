@@ -38,5 +38,5 @@ Description: Puente de Polis entre el navegador y el móvil
  datos, cifrados de punta a punta: el puente no puede leerlos. No guarda
  nada en disco ni escribe registros. Incluye su propio Java.
 CTRL
-dpkg-deb --root-owner-group --build "$ROOT" "$OUT"
+dpkg-deb --root-owner-group -Zxz --build "$ROOT" "$OUT"
 echo "$OUT"
