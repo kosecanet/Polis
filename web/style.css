@@ -33,7 +33,7 @@ nav.tabs { display: flex; gap: 4px; margin: 0 auto; }
 nav.tabs .tab { display: flex; align-items: center; gap: 8px; padding: 6px 16px; border-radius: 999px; color: var(--tenue); font-weight: 500; font-size: .9rem; position: relative; }
 nav.tabs .tab:hover { background: var(--suave); }
 nav.tabs .tab.on { background: var(--linea); color: var(--ink); }
-nav.tabs .tab .badge { position: absolute; top: 0; left: 30px; }
+nav.tabs .tab .badge { position: absolute; top: -2px; left: 26px; }
 main { max-width: 860px; margin: 0 auto; padding: 16px 16px 140px; }
 
 /* En pantallas estrechas, la barra de abajo como en la app. */
