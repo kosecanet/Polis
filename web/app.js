@@ -32,7 +32,7 @@ function showQr(text) {
   canvas.width = canvas.height = (n + 8) * size;
   const g = canvas.getContext('2d');
   g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height);
-  g.fillStyle = '#011249';
+  g.fillStyle = '#1E293B';
   for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) g.fillRect((c + 4) * size, (r + 4) * size, size, size);
   $('qr').replaceChildren(canvas);
 }
@@ -61,9 +61,37 @@ function render(html) {
     if (kept[el.dataset.keep] !== undefined) el.value = kept[el.dataset.keep];
     if (focused === el.dataset.keep) el.focus();
   });
+  paint(app);
   if (atBottom || render.newRoute) window.scrollTo(0, document.body.scrollHeight);
   render.newRoute = false;
 }
+
+/**
+ * Colores de cada organización y barras de resultados. La CSP no deja atributos style en el HTML,
+ * así que se aplican aquí (solo colores #rrggbb y porcentajes numéricos).
+ */
+function paint(root) {
+  root.querySelectorAll('[data-accent]').forEach((el) => {
+    const m = /^#([0-9a-f]{6})$/i.exec(el.dataset.accent || '');
+    if (!m) return;
+    const n = parseInt(m[1], 16);
+    const rgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    const soft = rgb.map((c) => Math.round(c + (255 - c) * 0.86));
+    const lum = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
+    el.style.setProperty('--accent', '#' + m[1]);
+    el.style.setProperty('--accent-soft', `rgb(${soft.join(',')})`);
+    el.style.setProperty('--on-accent', lum > 0.5 ? '#000' : '#fff');
+  });
+  root.querySelectorAll('[data-pct]').forEach((el) => {
+    const p = Math.max(0, Math.min(100, Number(el.dataset.pct) || 0));
+    el.style.width = p + '%';
+  });
+  root.querySelectorAll('form#composer textarea').forEach(grow);
+}
+
+/** El cuadro de escribir crece con el texto, como en la app. */
+function grow(t) { t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight + 2, window.innerHeight * 0.4) + 'px'; }
+document.addEventListener('input', (e) => { if (e.target.matches?.('form#composer textarea')) grow(e.target); });
 
 function download(name, mime, b64) {
   const bin = atob(b64.replace(/-/g, '+').replace(/_/g, '/'));
@@ -126,7 +154,7 @@ document.addEventListener('submit', (e) => {
     if (k in v) v[k] = [].concat(v[k], val); else v[k] = form.querySelectorAll(`[name="${k}"][type=checkbox]`).length ? [val] : val;
   }
   send({ t: 'act', a: form.dataset.a, v });
-  form.querySelectorAll('textarea[data-keep]').forEach((t) => { t.value = ''; });
+  form.querySelectorAll('textarea[data-keep]').forEach((t) => { t.value = ''; grow(t); });
 });
 
 // Enter envía; Mayúsculas+Enter, salto de línea.
