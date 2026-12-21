@@ -13,6 +13,10 @@ Versión de pruebas de Polis, firmada con la clave definitiva del proyecto.
 
 La pestaña *Red* muestra los nodos conectados. Si no se encuentran solos, añade a mano la dirección `ip:puerto` que aparece en *Mis direcciones* del otro móvil.
 
+**Novedades 0.17.1:**
+- *Web con el estilo de la app:* mismos colores, tarjetas, burbujas y barra de pestañas (abajo en pantallas estrechas); dentro de una organización todo toma su color y su logo; resultados de votaciones con barras. Actualiza el móvil y recarga la web (Ctrl+F5).
+- *Puente:* el paquete .deb se comprime con xz (se instala también en Debian/Ubuntu antiguos) y las instrucciones incluyen ISPConfig.
+
 **Novedades 0.17.0 — seguridad y privacidad (actualiza todos los móviles):**
 - *Polis en el navegador, poscuántico:* la sesión web acuerda la clave con X25519 y ML-KEM-768 a la vez (quien grabe hoy el tráfico del puente no podrá descifrarlo con un ordenador cuántico). Hay que recargar la web.
 - *Organizaciones privadas invisibles:* sus mensajes y repartos de claves viajan con un identificador que solo sus miembros pueden reconocer; los nodos a los que te conectas ya no saben a qué privadas perteneces.
