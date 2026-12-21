@@ -36,3 +36,19 @@ proxy con certificado (Caddy, nginx) que reenvíe `wss://tudominio/ws` a `http:/
 | `POLIS_PUENTE_HORAS` | 12 | Duración máxima de una sesión (horas) |
 | `POLIS_PUENTE_SALAS_IP` | 5 | Sesiones abiertas a la vez por dirección |
 | `POLIS_PUENTE_PROXY` | 1 | Detrás de un proxy: toma la IP de `X-Forwarded-For` para el límite |
+
+### ISPConfig
+
+Crea un **Sitio web** propio para el subdominio (no «Sub-dominio para sitio web»), con SSL y Let's Encrypt, y en **Opciones → Directivas Apache** pon:
+
+```apache
+ProxyPreserveHost On
+ProxyPass        /.well-known/acme-challenge/ !
+ProxyTimeout 3600
+ProxyPass        /ws/ ws://127.0.0.1:8787/ws/
+ProxyPassReverse /ws/ ws://127.0.0.1:8787/ws/
+ProxyPass        /    http://127.0.0.1:8787/
+ProxyPassReverse /    http://127.0.0.1:8787/
+```
+
+La línea `acme-challenge` es imprescindible: sin ella Let's Encrypt no puede validar el dominio y no hay certificado.
