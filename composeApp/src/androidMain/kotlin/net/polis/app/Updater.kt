@@ -92,18 +92,12 @@ class Updater(private val app: PolisApplication) {
         _state.update { it.copy(checking = true, message = "") }
         try {
             val proxy = proxy() ?: error("Esperando a que Tor esté listo")
-            // La versión publicada más alta (también si estuviera marcada como "pre-release").
-            val json = Json.parseToJsonElement(get(RELEASES, proxy).decodeToString()).jsonArray.map { it.jsonObject }
-                .filter { it["draft"]?.jsonPrimitive?.content != "true" }
-                .maxWithOrNull { a, b -> val x = a["tag_name"]?.jsonPrimitive?.content?.removePrefix("v").orEmpty(); val y = b["tag_name"]?.jsonPrimitive?.content?.removePrefix("v").orEmpty()
-                    if (isNewer(x, y)) 1 else if (isNewer(y, x)) -1 else 0 }
-                ?: error("No hay versiones publicadas")
-            val tag = json["tag_name"]?.jsonPrimitive?.content?.removePrefix("v") ?: error("Respuesta inesperada de GitHub")
-            val assets = json["assets"]?.jsonArray.orEmpty().map { it.jsonObject }
-            fun url(suffix: String) = assets.firstOrNull { it["name"]?.jsonPrimitive?.content?.endsWith(suffix) == true }
-                ?.get("browser_download_url")?.jsonPrimitive?.content
-            apkUrl = url(".apk")
-            shaUrl = url(".apk.sha256")
+            // La API de GitHub limita a 60 consultas por hora y por IP; por Tor esa IP la comparten muchos
+            // y a menudo responde 403. Entonces se mira la página pública de la última versión.
+            val viaApi = runCatching { fromApi(proxy) }
+            val (tag, apk, sha) = viaApi.getOrNull() ?: fromLatestPage(proxy)
+            apkUrl = apk
+            shaUrl = sha
             val newer = isNewer(tag, current) && apkUrl != null
             _state.update { it.copy(checking = false, latest = if (newer) tag else null, lastCheck = System.currentTimeMillis(),
                 message = if (newer) "" else "Tienes la última versión") }
@@ -114,6 +108,41 @@ class Updater(private val app: PolisApplication) {
         } catch (e: Exception) {
             _state.update { it.copy(checking = false, message = if (automatic) "" else (e.message ?: "No se pudo consultar GitHub")) }
         }
+    }
+
+    /** Versión más alta publicada según la API (también si estuviera marcada como "pre-release"). */
+    private suspend fun fromApi(proxy: Proxy): Triple<String, String?, String?> {
+            val json = Json.parseToJsonElement(get(RELEASES, proxy).decodeToString()).jsonArray.map { it.jsonObject }
+                .filter { it["draft"]?.jsonPrimitive?.content != "true" }
+                .maxWithOrNull { a, b -> val x = a["tag_name"]?.jsonPrimitive?.content?.removePrefix("v").orEmpty(); val y = b["tag_name"]?.jsonPrimitive?.content?.removePrefix("v").orEmpty()
+                    if (isNewer(x, y)) 1 else if (isNewer(y, x)) -1 else 0 }
+                ?: error("No hay versiones publicadas")
+            val tag = json["tag_name"]?.jsonPrimitive?.content?.removePrefix("v") ?: error("Respuesta inesperada de GitHub")
+            val assets = json["assets"]?.jsonArray.orEmpty().map { it.jsonObject }
+            fun url(suffix: String) = assets.firstOrNull { it["name"]?.jsonPrimitive?.content?.endsWith(suffix) == true }
+                ?.get("browser_download_url")?.jsonPrimitive?.content
+            return Triple(tag, url(".apk"), url(".apk.sha256"))
+    }
+
+    /**
+     * Sin API: github.com/…/releases/latest redirige a …/releases/tag/vX.Y.Z, y los archivos tienen
+     * nombre fijo. La integridad la siguen garantizando el sha256 y la firma del APK.
+     */
+    private suspend fun fromLatestPage(proxy: Proxy): Triple<String, String?, String?> = withContext(Dispatchers.IO) {
+        val c = (URL(LATEST).openConnection(proxy) as HttpURLConnection).apply {
+            connectTimeout = 60_000; readTimeout = 60_000
+            instanceFollowRedirects = false
+            setRequestProperty("User-Agent", "polis-updater")
+        }
+        val location = try {
+            val code = c.responseCode
+            check(code in 300..399) { "GitHub respondió $code" }
+            c.getHeaderField("Location") ?: error("Respuesta inesperada de GitHub")
+        } finally { c.disconnect() }
+        val tag = Regex("/releases/tag/v([0-9]+(?:\\.[0-9]+){1,3})$").find(location)?.groupValues?.get(1)
+            ?: error("Respuesta inesperada de GitHub")
+        val base = "https://github.com/kosecanet/Polis/releases/download/v$tag/polis-$tag.apk"
+        Triple(tag, base, "$base.sha256")
     }
 
     /** Llamar con [lock] tomado. */
@@ -305,6 +334,7 @@ class Updater(private val app: PolisApplication) {
 
     companion object {
         private const val RELEASES = "https://api.github.com/repos/kosecanet/Polis/releases?per_page=10"
+        private const val LATEST = "https://github.com/kosecanet/Polis/releases/latest"
         private const val CHANNEL = "updates"
         private const val NOTIFICATION_ID = 4242
         private const val MAX_APK = 200L * 1024 * 1024
