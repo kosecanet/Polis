@@ -4,7 +4,9 @@ pluginManagement {
     repositories {
         google()
         mavenCentral()
-        gradlePluginPortal()
+        // Kotlin y Compose, solo de Maven Central: el portal sirve otra versión de sus fichas (con otra
+        // huella) y, si Central fallaba un momento, la comprobación de dependencias la rechazaba.
+        gradlePluginPortal { content { excludeGroupByRegex("org\\.jetbrains.*") } }
     }
 }
 
