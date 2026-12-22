@@ -1169,6 +1169,9 @@ class PolisNode(
             saveIdentity()
         }
         recompute()
+        // Ahora sí: sus archivos y las organizaciones a las que me haya añadido.
+        syncSubscriptions()
+        scope.launch { runCatching { requestMissingChunks() } }
     }
 
     suspend fun setBlocked(peer: String, blocked: Boolean) {

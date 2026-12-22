@@ -109,6 +109,9 @@ class NodeIntegrationTest {
             assertEquals("Hola Carla", convC.messages.single().text)
             assertTrue(convC.request, "De alguien desconocido llega como solicitud")
             assertEquals(1, convC.unread)
+            delay(2_000)
+            assertEquals(null, c.readFile(convC.messages.single().files.single()), "De un desconocido no se descarga nada")
+            c.acceptContact(aIdDm)
             waitFor("C recibe la foto") { c.readFile(convC.messages.single().files.single()) != null }
             assertContentEquals(photo, c.readFile(convC.messages.single().files.single()))
             assertTrue(b.state.value.conversations.isEmpty(), "Un tercero no puede leer ni saber de la conversación")
