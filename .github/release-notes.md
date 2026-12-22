@@ -13,6 +13,19 @@ Versión de pruebas de Polis, firmada con la clave definitiva del proyecto.
 
 La pestaña *Red* muestra los nodos conectados. Si no se encuentran solos, añade a mano la dirección `ip:puerto` que aparece en *Mis direcciones* del otro móvil.
 
+**Novedades 0.17.2 — privacidad (actualiza todos los móviles a la vez: los mensajes directos no se cruzan con versiones anteriores hasta que las dos personas actualicen):**
+- *Con quién hablas ya no se ve:* los móviles conectados dejan de recibir la lista de buzones de tus contactos. Mientras la red es pequeña todos guardan (cifrados, un mes) los mensajes de todos, así que también llegan mejor a quien está desconectado.
+- *Desconocidos:* hasta que aceptas a alguien no se descargan sus archivos ni se atienden sus avisos de «te he añadido». Tu móvil ya no deja su dirección en su buzón ni en el cubo de tu @usuario.
+- *Organizaciones privadas:* no se anuncian con su identificador público al invitarte ni al restaurar una copia. Las creadas antes de la 0.17.0 sí se siguen reconociendo, porque su historia se publicó así: para ocultarlas hay que crearlas de nuevo.
+- *Al irse o ser expulsado alguien:* cambia la clave de la organización también si se fue por su cuenta (salvo en las públicas), y con ella la que lee las solicitudes de ingreso (la renueva el móvil de quien la fundó).
+- *Fotos y vídeos sin ubicación ni datos del móvil* al adjuntarlos (JPG, PNG, WebP, MP4; las HEIC se pasan a JPG). Los PDF y documentos no se modifican.
+- *Vincular un navegador* pide confirmación (con tu huella o PIN si usas bloqueo), solo admite tu puente, muestra un aviso fijo y ahora sí se cierra tras 30 minutos sin uso.
+- *Tu identidad no se pisa* si el almacén de claves del móvil falla al arrancar: se avisa y se puede reintentar.
+- *Lista de nodos:* una lista llena de direcciones falsas ya no aísla al móvil, y tus direcciones locales no salen de tu red.
+- *Actualizar desde la app* funciona aunque GitHub responda 403.
+- *Puente:* el límite por dirección ya no se puede saltar detrás de Apache (conviene instalar el paquete nuevo).
+- *Publicación:* dependencias comprobadas por huella y pruebas separadas de la clave de firma.
+
 **Novedades 0.17.1:**
 - *Web con el estilo de la app:* mismos colores, tarjetas, burbujas y barra de pestañas (abajo en pantallas estrechas); dentro de una organización todo toma su color y su logo; resultados de votaciones con barras. Actualiza el móvil y recarga la web (Ctrl+F5).
 - *Puente:* el paquete .deb se comprime con xz (se instala también en Debian/Ubuntu antiguos) y las instrucciones incluyen ISPConfig.
