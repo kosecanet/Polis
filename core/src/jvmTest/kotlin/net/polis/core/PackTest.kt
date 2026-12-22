@@ -128,4 +128,37 @@ class PackTest {
             assertEquals(listOf("y.onion:2", "z.onion:3"), again.loadPeers())
         } finally { dir.deleteRecursively() }
     }
+
+    /** Almacén de claves que falla: ni se da por nuevo el móvil ni se sobrescribe nada. */
+    private class Flaky(var failures: Int) : FileStorage.SecretCipher {
+        override fun encrypt(data: ByteArray) = FakeKeystore.encrypt(data)
+        override fun decrypt(data: ByteArray): ByteArray { if (failures-- > 0) error("KeyStore ocupado"); return FakeKeystore.decrypt(data) }
+    }
+
+    @Test
+    fun aFailingKeystoreNeverLosesData() {
+        val root = kotlin.io.path.createTempDirectory("polis").toFile()
+        val dir = java.io.File(root, "datos")
+        try {
+            FileStorage(dir, FakeKeystore).apply { saveIdentity("yo"); appendTx("{\"a\":1}"); saveNotes("[]") }
+            val key = java.io.File(dir, "datakey.bin").readBytes()
+            // Fallo pasajero: se reintenta y sale bien.
+            val once = FileStorage(dir, Flaky(1))
+            assertEquals("yo", once.loadIdentity())
+            assertEquals(listOf("{\"a\":1}"), once.loadTxs())
+            // Fallo que sigue: se avisa y todo queda como estaba.
+            val broken = FileStorage(dir, Flaky(1000))
+            assertTrue(runCatching { broken.loadIdentity() }.exceptionOrNull() is StorageLockedException)
+            assertTrue(runCatching { broken.loadTxs() }.exceptionOrNull() is StorageLockedException)
+            assertContentEquals(key, java.io.File(dir, "datakey.bin").readBytes())
+            assertEquals("yo", FileStorage(dir, FakeKeystore).loadIdentity())
+            // Apartar: se empieza de cero, sin borrar lo anterior, y lo nuevo se puede volver a leer.
+            val st = FileStorage(dir, FakeKeystore)
+            st.loadTxs(); st.setAside()
+            assertEquals(null, st.loadIdentity()); assertEquals(emptyList(), st.loadTxs())
+            st.appendTx("{\"b\":2}")
+            assertEquals(listOf("{\"b\":2}"), FileStorage(dir, FakeKeystore).loadTxs())
+            assertEquals(2, root.listFiles()!!.size)
+        } finally { root.deleteRecursively() }
+    }
 }

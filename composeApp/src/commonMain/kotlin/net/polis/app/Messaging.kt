@@ -264,7 +264,7 @@ fun ChatScreen(ui: Ui, peer: String) {
                 if (conv?.request == true) item {
                     OutlinedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("@$handle no está entre tus contactos ni comparte organización contigo.", style = MaterialTheme.typography.bodyMedium)
+                            Text("@$handle no está entre tus contactos ni comparte organización contigo. Hasta que lo aceptes no se descargan sus archivos ni se atienden sus invitaciones.", style = MaterialTheme.typography.bodyMedium)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = { ui.act { ui.node.acceptContact(peer) } }) { Text("Aceptar") }
                                 OutlinedButton(onClick = { confirmBlock = true }) { Text("Bloquear") }

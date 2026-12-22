@@ -256,6 +256,7 @@ fun PolisApp(node: PolisNode, platform: PlatformActions, nav: Navigator) {
         Surface(Modifier.fillMaxSize(), color = Color.White) {
             when {
                 !st.ready -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                st.storageError != null -> LockedDataScreen(ui, st.storageError.orEmpty())
                 st.identity == null -> OnboardingScreen(ui)
                 st.identity?.registered == false -> RegisteringScreen(ui)
                 lock.locked && lock.mode != LockMode.NONE -> LockScreen(ui, lock)

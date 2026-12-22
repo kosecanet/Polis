@@ -39,7 +39,10 @@ class Config(
     val maxRooms: Int = env("POLIS_PUENTE_SALAS")?.toIntOrNull() ?: 2000,
     /** Conexiones nuevas por minuto y dirección (en memoria, sin guardar las direcciones). */
     val perMinute: Int = env("POLIS_PUENTE_POR_MINUTO")?.toIntOrNull() ?: 30,
-    /** Detrás de un proxy (Caddy, nginx): tomar la IP de X-Forwarded-For para el límite. */
+    /**
+     * Detrás de un proxy (Apache, nginx, Caddy): tomar la IP de X-Forwarded-For para el límite. Vale la
+     * última, que es la que añade el proxy: las anteriores las puede haber escrito cualquiera.
+     */
     val behindProxy: Boolean = env("POLIS_PUENTE_PROXY") != "0",
     val waitSeconds: Long = 300,
     /** Datos como mucho por sala (MB) y duración máxima (horas): que nadie lo use como túnel gratis. */
@@ -60,6 +63,7 @@ private class Room {
 
 class Relay(private val cfg: Config) {
     private val rooms = ConcurrentHashMap<String, Room>()
+    private val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
     private val hits = ConcurrentHashMap<String, Pair<Long, Int>>()
     private val openByIp = ConcurrentHashMap<String, AtomicInteger>()
     private val roomId = Regex("^[A-Za-z0-9_-]{22}$")
@@ -67,10 +71,9 @@ class Relay(private val cfg: Config) {
 
     private fun allow(key: String): Boolean {
         val now = System.currentTimeMillis() / 60_000
-        val (minute, n) = hits[key]?.takeIf { it.first == now } ?: (now to 0)
-        hits[key] = minute to n + 1
+        val n = hits.compute(key) { _, old -> now to (if (old?.first == now) old.second else 0) + 1 }!!.second
         if (hits.size > 50_000) hits.entries.removeIf { it.value.first != now }
-        return n < cfg.perMinute
+        return n <= cfg.perMinute
     }
 
     fun install(app: Application) = with(app) {
@@ -85,10 +88,10 @@ class Relay(private val cfg: Config) {
             webSocket("/ws/{room}") {
                 val id = call.parameters["room"].orEmpty()
                 val role = call.request.queryParameters["r"]
-                val ip = if (cfg.behindProxy) call.request.headers["X-Forwarded-For"]?.substringBefore(',')?.trim() ?: call.request.origin.remoteHost
+                val ip = if (cfg.behindProxy) call.request.headers["X-Forwarded-For"]?.substringAfterLast(',')?.trim()?.ifEmpty { null } ?: call.request.origin.remoteHost
                     else call.request.origin.remoteHost
                 // La IP solo se usa, resumida y en memoria, para el límite de conexiones por minuto.
-                val ipKey = ip.hashCode().toString()
+                val ipKey = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(salt + ip.toByteArray()), 0, 8)
                 if (!allow(ipKey)) return@webSocket close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "Demasiadas conexiones"))
                 val open = openByIp.computeIfAbsent(ipKey) { AtomicInteger(0) }
                 if (open.incrementAndGet() > cfg.roomsPerIp) {

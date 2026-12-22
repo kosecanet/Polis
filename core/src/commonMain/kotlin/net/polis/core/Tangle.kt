@@ -65,6 +65,9 @@ class Tangle(
     }
 
     /** Número de transacciones guardadas de un tema. */
+    /** Temas de los que hay algo guardado. */
+    fun topicSet(): Set<String> = topics.values.toHashSet()
+
     fun count(topic: String): Int = topics.values.count { it == topic }
 
     fun add(tx: Tx, validate: Boolean = true): AddResult {

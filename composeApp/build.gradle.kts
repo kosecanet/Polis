@@ -62,6 +62,8 @@ android {
             md.digest().joinToString("") { "%02x".format(it) }.take(16)
         }
         resValue("string", "polis_web_hash", webHash)
+        // El único puente con el que se vincula un navegador: el mismo que usa la web.
+        resValue("string", "polis_puente", Regex("PUENTE = \"(wss://[^\"]+)\"").find(rootProject.file("web/config.js").readText())!!.groupValues[1])
         // Móviles reales (ARM). Reduce el tamaño del APK: Tor y el OCR llevan librerías nativas.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }

@@ -116,8 +116,11 @@ data class OrgConfig(
     val orgId: String, val access: String, val dissolved: Boolean = false, val pqSig: String = "",
     /** Nombre de la organización: decide el cubo del registro donde va (el de su creación). */
     val name: String = "",
+    /** Claves públicas vigentes para las solicitudes de ingreso (cambian tras una expulsión). Vacías: las del registro. */
+    val joinBoxPub: String = "",
+    val joinKemPub: String = "",
 ) {
-    fun pqBytes() = "polis-orgcfg|$orgId|$access|$dissolved|$name".utf8()
+    fun pqBytes() = ("polis-orgcfg|$orgId|$access|$dissolved|$name" + if (joinBoxPub.isEmpty() && joinKemPub.isEmpty()) "" else "|$joinBoxPub|$joinKemPub").utf8()
 }
 
 /**
@@ -307,6 +310,13 @@ sealed class OrgAction {
     /** Nueva clave de la organización tras una expulsión: solo se publica su compromiso (hash). */
     @Serializable @SerialName("epoch")
     data class NewEpoch(val epoch: Int, val commit: String) : OrgAction()
+
+    /**
+     * Claves nuevas para leer las solicitudes de ingreso. Va cifrado con la clave vigente, que quien
+     * fue expulsado ya no tiene. Solo vale si lo publica quien fundó la organización.
+     */
+    @Serializable @SerialName("joinkeys")
+    data class JoinKeys(val epoch: Int, val boxPriv: String, val boxPub: String, val kemPriv: String, val kemPub: String) : OrgAction()
 
     @Serializable @SerialName("defrole")
     data class DefineRole(val role: Role) : OrgAction()

@@ -83,7 +83,9 @@ class PolisApplication : Application() {
             time = { t -> synchronized(fmt) { fmt.format(java.util.Date(t)) } },
             showNotes = { webNotes.value },
             expectedWeb = getString(R.string.polis_web_hash),
+            allowedRelay = getString(R.string.polis_puente),
         )
+        WebNotice.watch(this, web)
         lock = AppLock(this)
         background = BackgroundController(this)
         background.refresh()
@@ -96,9 +98,11 @@ object KeystoreCipher : FileStorage.SecretCipher {
     private const val ALIAS = "polis_identity"
     private const val IV = 12
 
+    private fun existing(): SecretKey? =
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(ALIAS, null) as? SecretKey
+
     private fun key(): SecretKey {
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        existing()?.let { return it }
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         gen.init(
             KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -118,7 +122,8 @@ object KeystoreCipher : FileStorage.SecretCipher {
 
     override fun decrypt(data: ByteArray): ByteArray {
         val c = Cipher.getInstance("AES/GCM/NoPadding")
-        c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data.copyOfRange(0, IV)))
+        // Para descifrar nunca se crea una clave nueva: no abriría nada y taparía el problema.
+        c.init(Cipher.DECRYPT_MODE, existing() ?: error("Falta la clave en el almacén del móvil"), GCMParameterSpec(128, data.copyOfRange(0, IV)))
         return c.doFinal(data, IV, data.size - IV)
     }
 }

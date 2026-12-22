@@ -126,6 +126,31 @@ class RelayTest {
                 sessions.closeAll()
                 assertTrue(runCatching { withTimeout(10_000) { while (true) web.next() } }.isFailure)
 
+                // Un QR que lleva a otro puente no abre sesión.
+                val strict = WebSessions(node, scope, { error("no debe conectar") }, { it.toString() }, { true }, allowedRelay = "wss://polis.canetloroig.info/ws")
+                assertTrue(runCatching { strict.open(qr) }.exceptionOrNull()?.message.orEmpty().contains("otro puente"))
+
+                // Sin pulsar nada, la sesión caduca aunque la página siga mandando su señal periódica.
+                val room2 = Crypto.randomBytes(16)
+                val qr2 = qr.replace(room.b64().trimEnd('='), room2.b64().trimEnd('='))
+                val inv2 = WebBridge.Invite.parse(qr2)!!
+                val sock2 = client.webSocketSession("$relay/${inv2.roomId}?r=web") { header("Origin", origin) }
+                sock2.send(Frame.Binary(true, kem.public))
+                val web2 = Web(sock2, kp.private, kem.private, inv2)
+                val short = WebSessions(node, scope, { url -> KtorSocket(client.webSocketSession(url)) }, { it.toString() }, { true }, idleMs = 4_000)
+                short.open(qr2)
+                assertEquals("hello", web2.next()["t"]!!.jsonPrimitive.content)
+                withTimeout(20_000) {
+                    while (short.sessions.value.isNotEmpty()) { runCatching { web2.send(buildJsonObject { put("t", "ping") }) }; kotlinx.coroutines.delay(500) }
+                }
+
+                // El límite por dirección mira la que añade el proxy, no la que escribe el cliente.
+                val many = (1..8).map { i ->
+                    client.webSocketSession("$relay/${"C".repeat(21)}$i?r=web") { header("Origin", origin); header("X-Forwarded-For", "10.0.0.$i, 203.0.113.9") }
+                }
+                kotlinx.coroutines.delay(1_500)
+                assertTrue(many.count { it.incoming.isClosedForReceive } >= 3, "Con la misma dirección real no se abren más de 5")
+
                 // El móvil no puede entrar en una sala que no existe.
                 val ghost = client.webSocketSession("$relay/${"B".repeat(22)}?r=phone")
                 assertTrue(runCatching { ghost.incoming.receive() }.isFailure)

@@ -25,7 +25,13 @@ data class OrgSummary(
     val founderPseudonym: String = "",
     /** Clave ML-DSA-44 del seudónimo fundador (organizaciones creadas con firmas poscuánticas). */
     val pqPub: String = "",
+    /** Claves vigentes para pedir el ingreso, si ya no son las del registro (ver [OrgAction.JoinKeys]). */
+    val joinBoxPub: String = "",
+    val joinKemPub: String = "",
 ) {
+    /** Claves con las que se sella una solicitud de ingreso. */
+    val joinPub: BoxPub? get() = if (joinBoxPub.isNotEmpty()) BoxPub.of(joinBoxPub, joinKemPub) else BoxPub.of(orgBoxPub, orgKemPub)
+
     /** Comprueba la firma poscuántica de un cambio de tipo o disolución (las organizaciones antiguas no la tienen). */
     fun configSigned(cfg: OrgConfig): Boolean =
         pqPub.isEmpty() || runCatching { Crypto.mldsaVerify(pqPub.unb64(), cfg.pqBytes(), cfg.pqSig.unb64()) }.getOrDefault(false)
@@ -235,6 +241,10 @@ data class OrgView(
     val hints: Set<String> = emptySet(),
     /** Páginas: [Pages.ORG] para la de la organización, [Pages.debate] y [Pages.poll] para mesas y votaciones. */
     val pages: Map<String, PageRef> = emptyMap(),
+    /** Alguien ha salido y aún no se ha cambiado la clave: todavía podría leer lo nuevo. */
+    val staleKey: Boolean = false,
+    /** Claves para leer solicitudes publicadas tras las expulsiones (clave pública -> claves). */
+    val joinKeys: Map<String, OrgAction.JoinKeys> = emptyMap(),
 ) {
     companion object {
         const val DEFAULT_COLOR = "#37474F"
@@ -374,7 +384,9 @@ object StateBuilder {
                         continue
                     }
                     if (!OrgAccess.isValid(body.access)) continue
-                    orgs[body.orgId] = o.copy(access = body.access)
+                    val newJoin = body.joinBoxPub.isNotEmpty() && BoxPub.of(body.joinBoxPub, body.joinKemPub) != null
+                    orgs[body.orgId] = o.copy(access = body.access,
+                        joinBoxPub = if (newJoin) body.joinBoxPub else o.joinBoxPub, joinKemPub = if (newJoin) body.joinKemPub else o.joinKemPub)
                 }
             }
         }
@@ -440,7 +452,7 @@ object StateBuilder {
 
     private fun maxChunks(files: Int) = files * ((Chunks.Kind.VIDEO.maxBytes / Chunks.CHUNK_SIZE).toInt() + 1)
 
-    private class Commits(val org: Map<Int, Set<String>>, val finance: Map<Int, Set<String>>)
+    private class Commits(val org: Map<Int, Set<String>>, val finance: Map<Int, Set<String>>, val join: Map<String, OrgAction.JoinKeys> = emptyMap())
 
     /**
      * Calcula el estado de una organización. Las claves solo se aceptan si su hash coincide con
@@ -453,7 +465,7 @@ object StateBuilder {
         var commits = Commits(mapOf(0 to setOf(summary.keyCommit)), emptyMap())
         repeat(32) {
             val (view, found) = foldOnce(ordered, registry, summary, keys, commits, memo)
-            if (found.org == commits.org && found.finance == commits.finance) return view
+            if (found.org == commits.org && found.finance == commits.finance && found.join == commits.join) return view
             commits = found
         }
         return null
@@ -503,6 +515,8 @@ object StateBuilder {
         val wanted = HashSet<String>()
         val pages = LinkedHashMap<String, PageRef>()
         var access = summary.initialAccess
+        var staleKey = false
+        val joinKeys = LinkedHashMap<String, OrgAction.JoinKeys>()
         val pq = PqCheck(ordered, registry, memo)
         val awaiting = LinkedHashSet<String>()
         val hints = LinkedHashSet<String>()
@@ -520,7 +534,7 @@ object StateBuilder {
             debates.values.map { d -> d.copy(posts = postsAcc[d.id]?.toList() ?: emptyList()) }, joins.values.toList(), validKeys.keys.maxOrNull() ?: 0,
             color, logo, polls.values.toList(), ledger.values.toList(),
             financeAccess.mapValues { it.value.toSet() }, validKeys, validFinance, validBoxPriv, validKemPriv, summary.orgKemPub, wanted,
-            access = access, awaitingKeys = awaiting.toSet(), hints = hints.toSet(), pages = pages.toMap(),
+            access = access, awaitingKeys = awaiting.toSet(), hints = hints.toSet(), pages = pages.toMap(), staleKey = staleKey, joinKeys = joinKeys.toMap(),
         )
 
         /** Vista mínima para comprobar permisos: comparte cargos y miembros, sin copiar listas. */
@@ -573,10 +587,12 @@ object StateBuilder {
                     if (validBoxPriv.isBlank()) continue
                     val jr = decodeOrNull(JoinRequest.serializer(), tx.body) ?: continue
                     if (jr.orgId != orgId) continue
-                    val orgBox = BoxKeys(KeyPair(validBoxPriv.unb64(), summary.orgBoxPub.unb64()), validKemPriv.unb64(), summary.orgKemPub.unb64())
-                    val raw: ByteArray = memo.get("join|$id|${Crypto.sha256(validBoxPriv.utf8()).hex()}") {
-                        Pack.unz(runCatching { SealedBox.open(orgBox, jr.sealed.unb64()) }.getOrNull())
-                    } ?: continue
+                    fun open(priv: String, pub: String, kemPriv: String, kemPub: String): ByteArray? =
+                        memo.get<ByteArray?>("join|$id|${Crypto.sha256(priv.utf8()).hex()}") {
+                            runCatching { SealedBox.open(BoxKeys(KeyPair(priv.unb64(), pub.unb64()), kemPriv.unb64(), kemPub.unb64()), jr.sealed.unb64()) }.getOrNull()?.let { Pack.unz(it) }
+                        }
+                    val raw: ByteArray = open(validBoxPriv, summary.orgBoxPub, validKemPriv, summary.orgKemPub)
+                        ?: commits.join.values.firstNotNullOfOrNull { open(it.boxPriv, it.boxPub, it.kemPriv, it.kemPub) } ?: continue
                     val inner = decodeOrNull(JoinInner.serializer(), raw.decodeToString()) ?: continue
                     if (inner.pseudonym != tx.author || inner.note.length > 500) continue
                     hint(inner.handle)
@@ -687,6 +703,7 @@ object StateBuilder {
                             members.remove(action.member)
                             awaiting.remove(action.member)
                             if (actor != target.identity) expelled += target.identity
+                            staleKey = true
                         }
                         is OrgAction.KeysSent -> {
                             if (action.member in members) awaiting.remove(action.member)
@@ -695,6 +712,14 @@ object StateBuilder {
                             if (!isAdmin && !cur.can(actor, Perm.MANAGE_MEMBERS)) continue
                             if (action.epoch <= 0 || action.commit.length != 64) continue
                             orgCommits.getOrPut(action.epoch) { HashSet() } += action.commit
+                            staleKey = false
+                        }
+                        is OrgAction.JoinKeys -> {
+                            if (actor != founder || joinKeys.size >= 200) continue
+                            val ok = memo.get("joinkeys|$id") {
+                                runCatching { x25519PublicOf(action.boxPriv.unb64()).b64() == action.boxPub && mlkemMatches(action.kemPriv.unb64(), action.kemPub.unb64()) }.getOrDefault(false)
+                            }
+                            if (ok) joinKeys[action.boxPub] = action
                         }
                         is OrgAction.DefineRole -> {
                             if (!cur.can(actor, Perm.MANAGE_ROLES) || !validRole(action.role)) continue
@@ -860,7 +885,7 @@ object StateBuilder {
             polls[pid] = p.copy(tallies = tallies, votes = p.votes.toMap(), ballots = p.ballots.toMap(),
                 registrations = p.registrations.toMap(), complaints = p.complaints.toSet())
         }
-        val found = Commits(orgCommits.mapValues { it.value.toSet() }, finCommits.mapValues { it.value.toSet() })
+        val found = Commits(orgCommits.mapValues { it.value.toSet() }, finCommits.mapValues { it.value.toSet() }, joinKeys.toMap())
         return (if (founder == null) null else view()) to found
     }
 

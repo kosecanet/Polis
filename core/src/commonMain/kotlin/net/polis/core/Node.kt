@@ -49,6 +49,8 @@ data class NodeState(
     val handleTaken: Boolean = false,
     val txCount: Int = 0,
     val chunkVersion: Int = 0,
+    /** No se pueden abrir los datos guardados (fallo del almacén de claves): no se toca nada hasta resolverlo. */
+    val storageError: String? = null,
     /** Notas personales (solo en este móvil). */
     val notes: List<Note> = emptyList(),
     /** Últimos sucesos de red (conexiones, cierres, vetos), sin contenido de mensajes. */
@@ -89,6 +91,8 @@ class PolisNode(
      * se guarda todo; si la red crece, cada uno custodia una parte de los cubos.
      */
     private val regTarget: Int = 6000,
+    /** Lo mismo para los mensajes directos en custodia (de todos, un mes). */
+    private val mailTarget: Int = 3000,
 ) {
     companion object {
         private const val MAX_CHANNELS = 24
@@ -115,6 +119,11 @@ class PolisNode(
         const val DM_RETENTION_MS = 30L * 24 * 3600_000
         private const val MAX_ORG_TOPICS = 200
         private const val MAX_MAILBOX_TOPICS = 150
+        /** Un mensaje recién enviado se sigue ofreciendo unos días en el buzón de su destinatario. */
+        private const val SENT_OFFER_MS = 3L * 24 * 3600_000
+        private const val MAX_KNOWN = 500
+        /** Direcciones que se aceptan de un mismo nodo por conexión. */
+        private const val MAX_PEER_ADDRESSES = 100
         /** Cada cuánto, como mucho, se mira el punto de encuentro de un mismo tema. */
         private const val TOPIC_LOOKUP_MS = 50_000L
 
@@ -147,6 +156,11 @@ class PolisNode(
     private val handshakes = Semaphore(8)
     private val knownAddresses = LinkedHashSet<String>()
     private val dialing = HashSet<String>()
+    /** Direcciones con las que se ha llegado a conectar, y fallos seguidos de las demás (con [mutex]). */
+    private val goodAddresses = HashSet<String>()
+    private val dialFails = HashMap<String, Int>()
+    /** Direcciones que ha contado cada nodo conectado (con [mutex]). */
+    private val toldAddresses = HashMap<SecureChannel, Int>()
     private val chunkRequests = HashMap<String, Long>()
     private val chunkWaiters = HashMap<String, MutableSet<SecureChannel>>()
     private var networkJob: Job? = null
@@ -179,9 +193,29 @@ class PolisNode(
 
     fun start() {
         scope.launch(Dispatchers.Default) {
+            try { load() } catch (e: StorageLockedException) {
+                // No es una instalación nueva: hay datos que ahora no se pueden abrir. No se sobrescribe nada.
+                _state.update { it.copy(ready = true, storageError = e.message) }
+                return@launch
+            }
+            _state.update { it.copy(storageError = null) }
+            recompute()
+            if (identity != null) startNetwork()
+        }
+    }
+
+    /** Aparta (sin borrarlos) los datos que no se pueden abrir, para empezar de cero o restaurar una copia. */
+    fun setAsideLockedData() {
+        check(state.value.storageError != null) { "Los datos se pueden abrir: no hace falta apartarlos" }
+        storage.setAside()
+        _state.update { it.copy(ready = false, storageError = null) }
+        start()
+    }
+
+    private suspend fun load() {
             mutex.withLock {
                 // Identidades anteriores reciben su par ML-KEM (poscuántico) y se vuelven a registrar.
-                val loaded = storage.loadIdentity()?.let { decodeOrNull(Identity.serializer(), it) }
+                val loaded = storage.loadIdentity()?.let { decodeOrNull(Identity.serializer(), it) ?: throw StorageLockedException("Tu identidad guardada está dañada") }
                 // Red nueva (partida por temas): se conservan claves, @usuario y contactos; lo demás se borra.
                 if (loaded != null && loaded.net < Identity.NETWORK) storage.clearTxs()
                 identity = loaded?.withPq()?.migrated()?.withFreshNodeKey()
@@ -192,9 +226,6 @@ class PolisNode(
                 for (w in storage.loadTxs()) Tx.parse(w)?.let { tangle.add(it) }
                 knownAddresses += storage.loadPeers()
             }
-            recompute()
-            if (identity != null) startNetwork()
-        }
     }
 
     fun stop() {
@@ -226,8 +257,10 @@ class PolisNode(
                     channelsLock.withLock { channels.values.filter { !allowed(it.remote.toString()) } }.forEach { it.close() }
                 }
                 if (channelsLock.withLock { channels.size } < MAX_CHANNELS) {
-                    val candidates = mutex.withLock { knownAddresses.toList() }
-                    for (a in candidates.filter { allowed(it) }.shuffled().take(6)) PeerAddress.parse(a)?.let { launch { dial(it) } }
+                    val (good, rest) = mutex.withLock { knownAddresses.toList().partition { it in goodAddresses } }
+                    // Primero direcciones que ya han funcionado: una lista llena de direcciones falsas no aísla al móvil.
+                    val picks = good.filter { allowed(it) }.shuffled().take(3).let { g -> g + rest.filter { allowed(it) }.shuffled().take(6 - g.size) }
+                    for (a in picks) PeerAddress.parse(a)?.let { launch { dial(it) } }
                 }
                 delay(GOSSIP_INTERVAL_MS)
             }
@@ -297,7 +330,7 @@ class PolisNode(
                     .distinct()
                 if (found.isNotEmpty()) {
                     mutex.withLock {
-                        if (knownAddresses.size < 500) knownAddresses += found
+                        remember(found)
                         storage.savePeers(knownAddresses.toList())
                     }
                     found.shuffled().take(6).mapNotNull { PeerAddress.parse(it) }.forEach { a -> launch { dial(a) } }
@@ -317,6 +350,29 @@ class PolisNode(
             val alone = channelsLock.withLock { channels.isEmpty() }
             delay(if (alone) 30_000 else 30 * 60_000)
         }
+    }
+
+    /** Guarda direcciones nuevas; si no caben, salen antes las que más fallan. Llamar con [mutex] tomado. */
+    private fun remember(addresses: Collection<String>) {
+        for (a in addresses) {
+            if (a in knownAddresses) continue
+            if (knownAddresses.size >= MAX_KNOWN) {
+                val out = knownAddresses.filter { it !in goodAddresses }.maxByOrNull { dialFails[it] ?: 0 } ?: return
+                knownAddresses -= out
+                dialFails.remove(out)
+            }
+            knownAddresses += a
+        }
+    }
+
+    /**
+     * ¿El otro extremo está en mi red local? (Lo que entra por mi .onion llega como 127.0.0.1.) Solo con
+     * ellos se comparten y se aceptan direcciones locales: nadie de fuera ve las mías ni me hace
+     * llamar a aparatos de mi casa.
+     */
+    private fun isLocalPeer(ch: SecureChannel): Boolean {
+        val host = ch.remote.host
+        return Addresses.isLocal(host) && !(torOn && (host.startsWith("127.") || host == "::1"))
     }
 
     private suspend fun rendezvousTopics(): List<ByteArray> {
@@ -344,6 +400,7 @@ class PolisNode(
     // ------------------------------------------------------------------ identidad
 
     suspend fun createIdentity(handle: String) {
+        check(state.value.storageError == null) { "Hay una identidad guardada que ahora no se puede abrir" }
         check(identity == null) { "Ya hay una identidad en este dispositivo" }
         val h = Names.normalizeHandle(handle)
         require(Names.isValidHandle(h)) { "El @usuario debe tener entre 3 y 24 caracteres: letras, números o _" }
@@ -427,7 +484,7 @@ class PolisNode(
      * Pensado para un móvil viejo enchufado o un ordenador; gasta más espacio y datos.
      */
     suspend fun setArchive(on: Boolean) {
-        mutex.withLock { identity = requireIdentity().copy(archive = on, custody = Topics.REG_BUCKETS); saveIdentity() }
+        mutex.withLock { identity = requireIdentity().copy(archive = on, custody = Topics.REG_BUCKETS, mailCustody = Topics.MAIL_BUCKETS); saveIdentity() }
         recompute()
         syncSubscriptions()
         gossipTips()
@@ -466,6 +523,7 @@ class PolisNode(
     }
 
     suspend fun restoreBackup(backup: String, password: String) {
+        check(state.value.storageError == null) { "Hay una identidad guardada que ahora no se puede abrir" }
         if (identity != null) error("Ya hay una identidad en este dispositivo")
         val file = decodeOrNull(BackupFile.serializer(), backup.trim()) ?: error("El archivo no es una copia de seguridad de Polis")
         // Parámetros acotados: un archivo manipulado no puede bloquear el móvil con un scrypt gigante.
@@ -585,7 +643,13 @@ class PolisNode(
     suspend fun setAccess(orgId: String, access: String) {
         require(OrgAccess.isValid(access)) { "Tipo de organización no válido" }
         require(isFounder(orgId)) { "Solo quien fundó la organización puede cambiar su tipo" }
-        publish(pseudonym(orgId), TxKind.ORGCFG, encodeJson(OrgConfig.serializer(), signedConfig(OrgConfig(orgId, access, name = state.value.registry.orgs[orgId]?.name ?: identity?.orgNames?.get(orgId).orEmpty()))))
+        publish(pseudonym(orgId), TxKind.ORGCFG, encodeJson(OrgConfig.serializer(), signedConfig(orgConfig(orgId, access))))
+    }
+
+    private fun orgConfig(orgId: String, access: String): OrgConfig {
+        val o = state.value.registry.orgs[orgId]
+        return OrgConfig(orgId, access, name = o?.name ?: identity?.orgNames?.get(orgId).orEmpty(),
+            joinBoxPub = o?.joinBoxPub.orEmpty(), joinKemPub = o?.joinKemPub.orEmpty())
     }
 
     /**
@@ -644,7 +708,7 @@ class PolisNode(
         if (state.value.orgs[orgId]?.isMember(me.signPub) == true) error("Ya eres miembro de #$name")
         // Si ya conocemos el registro de la organización, sus claves públicas mandan sobre las del código.
         val known = state.value.registry.orgs[orgId]
-        val orgPub = BoxPub.of(known?.orgBoxPub ?: orgBoxPub, known?.orgKemPub ?: orgKemPub) ?: error("Claves de la organización no válidas")
+        val orgPub = (if (known != null) known.joinPub else BoxPub.of(orgBoxPub, orgKemPub)) ?: error("Claves de la organización no válidas")
         val p = pseudonym(orgId)
         val inner = JoinInner(me.signPub, me.boxPub, me.kemPub, me.handle, p.public.b64(), note.take(500))
         val signed = inner.copy(sig = me.sign(inner.signingBytes(orgId)), pqSig = me.pqSign(inner.signingBytes(orgId)))
@@ -720,15 +784,41 @@ class PolisNode(
      */
     suspend fun removeMember(orgId: String, member: String) {
         sendAction(orgId, OrgAction.RemoveMember(member))
+        if (orgOrFail(orgId).isMember(member)) error("No tienes permiso para expulsar a este miembro")
+        rotateKey(orgId)
+        maintain()
+    }
+
+    /** Clave nueva para la organización: se publica su compromiso y se entrega a quienes siguen dentro. */
+    private suspend fun rotateKey(orgId: String) {
         val org = orgOrFail(orgId)
-        if (org.isMember(member)) error("No tienes permiso para expulsar a este miembro")
         val newEpoch = org.currentEpoch + 1
         val newKey = Crypto.randomBytes(32).b64()
         sendAction(orgId, OrgAction.NewEpoch(newEpoch, keyCommit(newKey)))
         updateKeys(orgId) { it.copy(keys = OrgKeys.mergeMaps(it.keys, mapOf(newEpoch to listOf(newKey)))) }
         recompute()
         publishGrant(orgId, newEpoch, org.members.values.mapNotNull { it.boxPubs })
-        maintain()
+    }
+
+    /**
+     * Tras un cambio de clave por una salida, quien fundó la organización renueva también la clave con
+     * la que se leen las solicitudes: la pública va en abierto y la privada, cifrada para los miembros.
+     */
+    private suspend fun maintainJoinKeys(org: OrgView) {
+        val summary = state.value.registry.orgs[org.orgId] ?: return
+        if (!isFounder(org.orgId) || org.access == OrgAccess.PRIVATE || org.currentEpoch == 0 || org.staleKey) return
+        var latest = org.joinKeys.values.maxByOrNull { it.epoch }
+        if (latest == null || latest.epoch < org.currentEpoch) {
+            if (!attempt("joinkeys:${org.orgId}:${org.currentEpoch}")) return
+            val box = Crypto.x25519KeyPair()
+            val kem = Crypto.mlkemKeyPair()
+            latest = OrgAction.JoinKeys(org.currentEpoch, box.private.b64(), box.public.b64(), kem.private.b64(), kem.public.b64())
+            sendAction(org.orgId, latest)
+        }
+        if (summary.joinBoxPub != latest.boxPub && attempt("joincfg:${org.orgId}:${latest.boxPub}")) {
+            publish(pseudonym(org.orgId), TxKind.ORGCFG, encodeJson(OrgConfig.serializer(),
+                signedConfig(orgConfig(org.orgId, org.access).copy(joinBoxPub = latest.boxPub, joinKemPub = latest.kemPub))))
+        }
     }
 
     suspend fun leave(orgId: String) = sendAction(orgId, OrgAction.RemoveMember(requireIdentity().signPub))
@@ -754,10 +844,10 @@ class PolisNode(
     /** Páginas de usuario abiertas en esta sesión (se descargan). */
     @kotlin.concurrent.Volatile private var openedPages: Set<String> = emptySet()
 
-    /** Abre la página de alguien: se descarga y se busca a quien la tenga (su dueño, por su buzón). */
+    /** Abre la página de alguien: se descarga y se busca a quien guarde su ficha (entre ellos, su dueño). */
     fun openUserPage(signPub: String) {
         if (signPub !in openedPages) openedPages = openedPages + signPub
-        if (signPub != identity?.signPub) wantTopic(Topics.mailbox(Topics.mailboxOf(signPub)))
+        state.value.registry.users[signPub]?.handle?.let { if (signPub != identity?.signPub) wantTopic(Topics.user(it)) }
         scope.launch { runCatching { requestMissingChunks() } }
     }
 
@@ -1107,7 +1197,8 @@ class PolisNode(
         }
         if (!torOn) rendezvous?.let { r -> scope.launch { lookupNow(r, inviteTopic(token)) } }
         val peers = (selfAddresses() + state.value.knownAddresses).filter { allowed(it) }.distinct().take(10)
-        return InviteCode(orgId, org.name, org.orgBoxPub, org.orgKemPub, peers, token).encode()
+        val pub = state.value.registry.orgs[orgId]?.takeIf { it.joinBoxPub.isNotEmpty() }
+        return InviteCode(orgId, org.name, pub?.joinBoxPub ?: org.orgBoxPub, pub?.joinKemPub ?: org.orgKemPub, peers, token).encode()
     }
 
     // ------------------------------------------------------------------ red
@@ -1165,6 +1256,8 @@ class PolisNode(
             handleConnection(conn, initiator = true)
         } catch (e: Throwable) {
             channelsLock.withLock { dialing -= key }
+            // Solo cuenta como fallo suyo si yo tengo conexión con alguien.
+            if (channelsLock.withLock { channels.isNotEmpty() }) mutex.withLock { if (key in knownAddresses) dialFails[key] = (dialFails[key] ?: 0) + 1 }
             val why = if (e is kotlinx.coroutines.TimeoutCancellationException) "sin respuesta" else (e.message ?: e::class.simpleName ?: "error")
             if (onion || channelsLock.withLock { channels.isEmpty() }) log("no conecta con ${shortAddr(key)}: ${why.take(80)}")
         }
@@ -1177,7 +1270,7 @@ class PolisNode(
         return buildString {
             appendLine("Polis $appVersion · diagnóstico de red")
             appendLine("@${id?.handle ?: "-"} registrado=${id?.registered} sincronizado=${st.synced} txs=${st.txCount}")
-            appendLine("nodo=${id?.nodePub?.let { shortId(it) } ?: "-"} red=${id?.net} custodia=${id?.custody}${if (id?.archive == true) " (archivo)" else ""} cubos=${subscriptions().count { Topics.isRegistry(it) }} al día=${syncedTopics.count { Topics.isRegistry(it) }} temas=${subscriptions().filterNot { Topics.isRegistry(it) }.joinToString(" ") { topicLabel(it) }}")
+            appendLine("nodo=${id?.nodePub?.let { shortId(it) } ?: "-"} red=${id?.net} custodia=${id?.custody}${if (id?.archive == true) " (archivo)" else ""} cubos=${subscriptions().count { Topics.isRegistry(it) }} al día=${syncedTopics.count { Topics.isRegistry(it) }} temas=${subscriptions().filterNot { Topics.isRegistry(it) || Topics.isMailbox(it) }.joinToString(" ") { topicLabel(it) }}")
             appendLine("Tor: ${st.internetStatus.ifBlank { "-" }}")
             appendLine("Mis direcciones: ${st.localAddresses.joinToString { shortAddr(it) }}")
             appendLine(st.directoryStatus.ifBlank { "Tablón: -" })
@@ -1226,13 +1319,19 @@ class PolisNode(
         if (!keep) { ch.close(); return }
         log("conectado con ${shortId(ch.peerId)} (${ch.remote}${if (initiator) ", saliente" else ", entrante"})")
         if (initiator) {
-            mutex.withLock { if (knownAddresses.add(ch.remote.toString())) storage.savePeers(knownAddresses.toList()) }
+            mutex.withLock {
+                val a = ch.remote.toString()
+                goodAddresses += a
+                dialFails.remove(a)
+                if (a !in knownAddresses) { remember(listOf(a)); storage.savePeers(knownAddresses.toList()) }
+            }
         }
         refreshPeers()
         try {
             ch.send(Wire.Subscribe(subscriptions().toList()))
             gossipTips(only = ch)
-            ch.send(Wire.Peers((selfAddresses() + mutex.withLock { knownAddresses.toList() }).filter { allowed(it) }.distinct().take(50)))
+            val near = isLocalPeer(ch)
+            ch.send(Wire.Peers((selfAddresses() + mutex.withLock { knownAddresses.toList() }).filter { allowed(it) && (near || !localAddress(it)) }.distinct().take(50)))
             // Cada mensaje se atiende en su propia corrutina para que el bucle de lectura
             // nunca se bloquee enviando (evita interbloqueos con búferes TCP llenos).
             coroutineScope {
@@ -1254,10 +1353,12 @@ class PolisNode(
                 limiters.remove(ch)
                 peerTopics.remove(ch)
             }
-            mutex.withLock { chunkWaiters.values.forEach { it.remove(ch) } }
+            mutex.withLock { chunkWaiters.values.forEach { it.remove(ch) }; toldAddresses.remove(ch) }
             refreshPeers()
         }
     }
+
+    private fun localAddress(a: String) = PeerAddress.parse(a)?.let { Addresses.isLocal(it.host) } ?: true
 
     /** Veta temporalmente la dirección de un nodo que abusa (inunda o envía datos no válidos). */
     private suspend fun ban(ch: SecureChannel, reason: String) {
@@ -1281,7 +1382,7 @@ class PolisNode(
      * Temas que guarda este nodo:
      *  - los cubos del registro que custodia (todos mientras la red es pequeña) y los que necesita:
      *    el de su @usuario, los de sus organizaciones, sus miembros y la gente con la que habla;
-     *  - su buzón y los buzones de sus conversaciones;
+     *  - los cubos de buzones que custodia (todos mientras la red es pequeña) y el suyo;
      *  - las organizaciones en las que está, a las que ha pedido entrar o a las que le han añadido
      *    (un nodo archivo, además, todas las que conoce).
      */
@@ -1290,22 +1391,26 @@ class PolisNode(
         val st = state.value
         val s = LinkedHashSet<String>()
         s += custodyTopics(me)
+        s += mailTopics(me)
         s += Topics.user(me.handle)
         val orgs = LinkedHashSet<String>()
         orgs += me.orgKeys.keys; orgs += me.requested.keys; orgs += me.pseudonyms.keys
         st.orgs.values.filter { it.isMember(me.signPub) }.forEach { orgs += it.orgId }
-        st.conversations.filter { !it.blocked }.forEach { c ->
+        // Avisos de «te he añadido»: solo de gente aceptada. Un desconocido no decide qué temas sigue este
+        // móvil (podría inventarse uno para reconocerlo y dar con su dirección).
+        st.conversations.filter { !it.blocked && !it.request }.forEach { c ->
             c.messages.forEach { m ->
                 if (!m.mine && m.addedTo.isNotBlank()) {
                     orgs += m.addedTo
                     // Privada: sus repartos de claves van al tema ciego que trae el aviso.
-                    if (m.addedTopic.length == 32 && m.addedTopic.all { it in "0123456789abcdef" }) s += Topics.org(m.addedTopic)
+                    if (st.registry.orgs[m.addedTo]?.access == OrgAccess.PRIVATE && m.addedTopic.length == 32 && m.addedTopic.all { it in "0123456789abcdef" })
+                        s += Topics.org(m.addedTopic)
                     if (Names.isValidOrg(Names.normalizeOrg(m.addedToName))) s += Topics.orgName(m.addedToName)
                 }
             }
         }
         val mine = orgs.take(MAX_ORG_TOPICS)
-        mine.forEach { s += Topics.org(wireOrgId(it)) }
+        mine.forEach { s += orgTopics(it, me, st) }
         // Cubos donde están el registro de mis organizaciones y las fichas de su gente.
         for (id in mine) {
             (st.registry.orgs[id]?.name ?: me.orgNames[id] ?: me.requested[id])?.takeIf { Names.isValidOrg(it) }?.let { s += Topics.orgName(it) }
@@ -1318,8 +1423,12 @@ class PolisNode(
         val peers = LinkedHashSet<String>()
         peers += me.contacts
         st.conversations.filter { !it.blocked }.sortedByDescending { it.lastTime }.forEach { peers += it.peer }
+        // Los buzones de los contactos no se siguen: dirían a cada nodo conectado con quién hablo. Solo se
+        // ofrece unos días lo recién enviado, si no custodio ya ese cubo.
+        st.conversations.forEach { c ->
+            if (c.messages.any { it.mine && it.time > now - SENT_OFFER_MS }) s += Topics.mailbox(Topics.mailboxOf(c.peer))
+        }
         for (p in peers.take(MAX_MAILBOX_TOPICS)) {
-            s += Topics.mailbox(Topics.mailboxOf(p))
             val h = st.registry.users[p]?.handle ?: me.peerHandles[p] ?: me.contactCards[p]?.handle
                 ?: st.conversations.firstOrNull { it.peer == p }?.peerHint
             if (!h.isNullOrBlank() && Names.isValidHandle(Names.normalizeHandle(h))) s += Topics.user(h)
@@ -1328,23 +1437,52 @@ class PolisNode(
         return s
     }
 
+    /**
+     * Temas de una organización. De una privada (o si aún no se sabe si lo es) nunca se anuncia su
+     * identificador público, salvo que tenga historia publicada con él (ver [Identity.plainOrgs]).
+     */
+    private fun orgTopics(orgId: String, me: Identity, st: NodeState): List<String> {
+        val plain = Topics.org(orgId)
+        val access = st.orgs[orgId]?.access ?: st.registry.orgs[orgId]?.access
+        if (access != null && access != OrgAccess.PRIVATE) return listOf(plain)
+        val priv = me.orgKeys[orgId]?.orgBoxPriv.orEmpty()
+        if (access == null && priv.isBlank() && orgId in me.requested) return listOf(plain)
+        val blind = if (priv.isBlank()) null else Topics.org(Topics.blindOrg(orgId, priv))
+        // Con el tema ciego al día y aun así sin acto fundacional: es de antes de los temas ciegos.
+        val old = orgId in me.plainOrgs || (blind != null && blind in syncedTopics && st.orgs[orgId]?.founder == null)
+        return listOfNotNull(blind, plain.takeIf { old && access == OrgAccess.PRIVATE })
+    }
+
+    /** Buzones que custodio, y siempre el mío. */
+    private fun mailTopics(me: Identity): Set<String> =
+        pick(Topics.ALL_MAIL, if (me.archive) Topics.MAIL_BUCKETS else me.mailCustody.coerceIn(MIN_CUSTODY, Topics.MAIL_BUCKETS), me.nodePub).toSet() +
+            Topics.mailbox(Topics.mailboxOf(me.signPub))
+
+    /** Los [k] primeros temas según la clave del dispositivo: cada móvil, una parte distinta. */
+    private fun pick(all: List<String>, k: Int, key: String): List<String> {
+        if (k >= all.size) return all
+        val id = "${all.first()}|$key|$k"
+        custodyCache[id]?.let { return it }
+        val list = all.sortedBy { Crypto.sha256("polis-custodia|$key|$it".utf8()).hex() }.take(k)
+        custodyCache = custodyCache.filterKeys { it.startsWith(if (all === Topics.ALL_MAIL) Topics.ALL_REGISTRY.first() + "|" else Topics.ALL_MAIL.first() + "|") } + (id to list)
+        return list
+    }
+
     /** Cubos del registro que custodio: los primeros [Identity.custody] según la clave del dispositivo. */
     private fun custodyTopics(me: Identity): List<String> {
         val k = if (me.archive) Topics.REG_BUCKETS else me.custody.coerceIn(MIN_CUSTODY, Topics.REG_BUCKETS)
-        if (k >= Topics.REG_BUCKETS) return Topics.ALL_REGISTRY
-        val key = me.nodePub
-        custodyCache?.let { (ck, list) -> if (ck == "$key|$k") return list }
-        val list = Topics.ALL_REGISTRY.sortedBy { Crypto.sha256("polis-custodia|$key|$it".utf8()).hex() }.take(k)
-        custodyCache = "$key|$k" to list
-        return list
+        return pick(Topics.ALL_REGISTRY, k, me.nodePub)
     }
-    @kotlin.concurrent.Volatile private var custodyCache: Pair<String, List<String>>? = null
+    @kotlin.concurrent.Volatile private var custodyCache: Map<String, List<String>> = emptyMap()
 
     /** Ajuste de custodia y limpieza ahora mismo (normalmente cada media hora). */
     suspend fun maintenanceNow() { adjustCustody(); prune() }
 
     /** Transacciones guardadas por tema (diagnóstico y pruebas). */
     suspend fun topicCounts(): Map<String, Int> = mutex.withLock { tangle.ids().groupingBy { tangle.topic(it) ?: "?" }.eachCount() }
+
+    /** Lo que este móvil cuenta a los demás que guarda (pruebas). */
+    fun announcedTopics(): Set<String> = subscriptions()
 
     /** Claves de dispositivo de los nodos conectados. */
     suspend fun peerNodeKeys(): List<String> = channelsLock.withLock { channels.keys.toList() }
@@ -1397,8 +1535,9 @@ class PolisNode(
         val me = identity ?: return emptySet()
         val needed = HashSet<String>()
         needed += Topics.user(me.handle)
+        needed += Topics.mailbox(Topics.mailboxOf(me.signPub))
         needed += tempTopics.keys
-        return custodyTopics(me).toSet() - needed
+        return custodyTopics(me).toSet() + mailTopics(me) - needed
     }
 
     /** Puntas recibidas de un tema: si no falta nada, ese tema está al día con ese nodo. */
@@ -1457,12 +1596,22 @@ class PolisNode(
         return DirectoryBoard.topicSlots(if (secret.isNotBlank()) "priv|$secret|$topic" else topic)
     }
 
-    /** Punto de encuentro de un tema en el tablón: leo quién lo guarda y dejo mi dirección. */
-    private suspend fun findTopicPeers(topic: String, force: Boolean = false, write: Boolean = true) = coroutineScope {
+    /**
+     * ¿Puedo dejar mi dirección en el punto de encuentro de un tema? Solo en organizaciones de las que soy
+     * miembro. En mi buzón o en el cubo de mi @usuario no: diría a cualquiera qué dirección es la mía.
+     */
+    private fun mayAnnounce(topic: String): Boolean {
+        val me = identity ?: return false
+        if (Topics.orgIdOf(topic) == null) return false
+        return state.value.orgs.values.any { it.isMember(me.signPub) && topic == Topics.org(wireOrgId(it.orgId)) }
+    }
+
+    /** Punto de encuentro de un tema en el tablón: leo quién lo guarda y, si [write], dejo mi dirección. */
+    private suspend fun findTopicPeers(topic: String, force: Boolean = false, write: Boolean = mayAnnounce(topic)) = coroutineScope {
         val dir = directory ?: return@coroutineScope
         if (!globalDiscovery()) return@coroutineScope
         val now = nowMillis()
-        val due = mutex.withLock { (force || (topicLookups[topic] ?: 0L) + TOPIC_LOOKUP_MS < now).also { if (it) topicLookups[topic] = now } }
+        val due = mutex.withLock { (force || (topicLookups["$topic|$write"] ?: 0L) + TOPIC_LOOKUP_MS < now).also { if (it) topicLookups["$topic|$write"] = now } }
         if (!due) return@coroutineScope
         val mine = selfAddresses().firstOrNull { a -> PeerAddress.parse(a)?.let { Addresses.isOnion(it.host) || !Addresses.isLocal(it.host) } == true }
         val slots = topicSlots(topic)
@@ -1481,22 +1630,21 @@ class PolisNode(
 
     /**
      * Busca nodos para los temas que nadie de los conectados guarda. Además, cuando custodio solo
-     * una parte del registro, dejo mi dirección en el punto de encuentro de algunos de mis cubos.
+     * una parte de los cubos, dejo mi dirección en el punto de encuentro de algunos.
      */
     private suspend fun topicLoop() {
         delay(10_000)
-        var round = 0
         while (true) {
             val me = identity
             if (me != null) {
                 val orphans = orphanTopics()
-                val topics = if (orphans.isNotEmpty()) orphans else subscriptions().filter { !Topics.isRegistry(it) || it == Topics.user(me.handle) }
+                val topics = if (orphans.isNotEmpty()) orphans else subscriptions().filter { Topics.orgIdOf(it) != null }
                 for (t in topics.shuffled().take(8)) runCatching { findTopicPeers(t) }
-                // Custodia parcial: me anuncio en unos pocos de mis cubos por vuelta.
-                if (me.custody < Topics.REG_BUCKETS && round % 4 == 0) {
-                    for (t in custodyOnly().shuffled().take(4)) runCatching { findTopicPeers(t) }
+                // Red grande: me anuncio en unos pocos de los cubos que custodio, al azar (el mío, si toca, no se distingue).
+                if (me.archive || me.custody < Topics.REG_BUCKETS || me.mailCustody < Topics.MAIL_BUCKETS) {
+                    val held = custodyTopics(me) + pick(Topics.ALL_MAIL, if (me.archive) Topics.MAIL_BUCKETS else me.mailCustody, me.nodePub)
+                    for (t in held.shuffled().take(4)) runCatching { findTopicPeers(t, write = true) }
                 }
-                round++
                 delay(if (orphans.isNotEmpty()) 60_000 else 15 * 60_000)
             } else delay(30_000)
         }
@@ -1512,17 +1660,20 @@ class PolisNode(
     private suspend fun adjustCustody() {
         val me = identity ?: return
         if (me.archive) return
-        val held = custodyTopics(me)
-        val count = mutex.withLock { tangle.ids().count { tangle.topic(it) in held } }
-        if (held.any { it !in syncedTopics } && count == 0) return
-        val estimated = count.toLong() * Topics.REG_BUCKETS / held.size.coerceAtLeast(1)
-        val wanted = if (estimated <= regTarget) Topics.REG_BUCKETS
-            else ((Topics.REG_BUCKETS.toLong() * regTarget + estimated - 1) / estimated).toInt().coerceIn(MIN_CUSTODY, Topics.REG_BUCKETS)
-        val cur = me.custody
-        val change = wanted < cur * 3 / 4 || wanted > cur * 4 / 3 || (wanted == Topics.REG_BUCKETS && cur != wanted && estimated <= regTarget * 3 / 4)
-        if (!change) return
-        mutex.withLock { identity = identity?.copy(custody = wanted); saveIdentity() }
-        log("custodia del registro: $cur → $wanted cubos (≈$estimated registros en la red)")
+        suspend fun wanted(held: List<String>, cur: Int, target: Int, total: Int): Pair<Int, Long> {
+            val set = held.toSet()
+            val count = mutex.withLock { tangle.ids().count { tangle.topic(it) in set } }
+            if (total == Topics.REG_BUCKETS && Topics.isRegistry(held.first()) && count == 0 && held.any { it !in syncedTopics }) return cur to 0L
+            val estimated = count.toLong() * total / held.size.coerceAtLeast(1)
+            val w = if (estimated <= target) total else ((total.toLong() * target + estimated - 1) / estimated).toInt().coerceIn(MIN_CUSTODY, total)
+            val change = w < cur * 3 / 4 || w > cur * 4 / 3 || (w == total && cur != w && estimated <= target * 3 / 4)
+            return (if (change) w else cur) to estimated
+        }
+        val (reg, regAll) = wanted(custodyTopics(me), me.custody, regTarget, Topics.REG_BUCKETS)
+        val (mail, mailAll) = wanted(pick(Topics.ALL_MAIL, me.mailCustody.coerceIn(MIN_CUSTODY, Topics.MAIL_BUCKETS), me.nodePub), me.mailCustody, mailTarget, Topics.MAIL_BUCKETS)
+        if (reg == me.custody && mail == me.mailCustody) return
+        mutex.withLock { identity = identity?.copy(custody = reg, mailCustody = mail); saveIdentity() }
+        log("custodia: registro ${me.custody} → $reg cubos (≈$regAll en la red), buzones ${me.mailCustody} → $mail (≈$mailAll)")
         _state.update { it.copy(identity = identity) }
         syncSubscriptions()
         prune()
@@ -1542,8 +1693,9 @@ class PolisNode(
                 val t = tangle.topic(id) ?: return@filter false
                 // Organizaciones: solo se borra lo de las que ya no estoy (lo dejo para cuando se vaya del todo).
                 if (Topics.orgIdOf(t) != null) return@filter false
-                if (t !in subs) return@filter true
                 val tx = tangle[id] ?: return@filter false
+                // Mis mensajes (también los enviados, que están en el buzón del otro) no se borran nunca.
+                if (t !in subs) return@filter tx.kind != TxKind.DM || !isMineDm(id, tx, me)
                 tx.kind == TxKind.DM && tx.time < cutoff && !isMineDm(id, tx, me)
             }
             if (gone.isNotEmpty()) {
@@ -1587,7 +1739,8 @@ class PolisNode(
         st.registry.pages.forEach { (who, p) ->
             if (who == me?.signPub || who in openedPages || me?.archive == true) set += p.chunks()
         }
-        st.conversations.filter { !it.blocked }.forEach { c -> c.messages.forEach { m -> m.files.forEach { set += it.chunks } } }
+        // De desconocidos no se descarga nada hasta aceptarlos (pedir un trozo único delataría a este móvil).
+        st.conversations.filter { !it.blocked && !it.request }.forEach { c -> c.messages.forEach { m -> m.files.forEach { set += it.chunks } } }
         return set
     }
 
@@ -1645,9 +1798,13 @@ class PolisNode(
                 if (fresh) _state.update { it.copy(chunkVersion = it.chunkVersion + 1) }
             }
             is Wire.Peers -> {
+                val near = isLocalPeer(from)
                 val newOnes = mutex.withLock {
-                    val fresh = msg.addresses.take(50).filter { PeerAddress.parse(it) != null && it !in knownAddresses }
-                    if (knownAddresses.size < 500) knownAddresses += fresh
+                    val told = toldAddresses[from] ?: 0
+                    val fresh = msg.addresses.take(minOf(50, MAX_PEER_ADDRESSES - told).coerceAtLeast(0))
+                        .filter { PeerAddress.parse(it) != null && it !in knownAddresses && (near || !localAddress(it)) }
+                    toldAddresses[from] = told + msg.addresses.size
+                    remember(fresh)
                     if (fresh.isNotEmpty()) storage.savePeers(knownAddresses.toList())
                     fresh
                 }
@@ -1764,6 +1921,14 @@ class PolisNode(
                 if (!org.isMember(my)) continue
                 runCatching {
                     maintainSecretPolls(org, my, now)
+                    // Alguien se ha ido por su cuenta: se cambia la clave (con espera al azar, para que lo haga uno solo).
+                    if (org.staleKey && org.access != OrgAccess.PUBLIC && org.can(my, Perm.MANAGE_MEMBERS) && attempt("rekey:${org.orgId}:${org.currentEpoch}")) {
+                        scope.launch {
+                            delay(kotlin.random.Random.nextLong(5_000, 45_000))
+                            runCatching { if (state.value.orgs[org.orgId]?.let { it.staleKey && it.can(my, Perm.MANAGE_MEMBERS) } == true) rotateKey(org.orgId) }
+                        }
+                    }
+                    maintainJoinKeys(org)
                     for (p in org.polls) {
                         if (p.closedManually || now <= p.closesAt) continue
                         val creatorGone = !org.isMember(p.creator) || now > p.closesAt + CLOSE_GRACE_MS
@@ -1860,7 +2025,8 @@ class PolisNode(
     private fun wireOrgId(orgId: String): String {
         val priv = identity?.orgKeys?.get(orgId)?.orgBoxPriv
         val access = state.value.orgs[orgId]?.access ?: state.value.registry.orgs[orgId]?.access
-        return if (access == OrgAccess.PRIVATE && !priv.isNullOrBlank()) Topics.blindOrg(orgId, priv) else orgId
+        // Si aún no se sabe qué tipo tiene, se trata como privada.
+        return if ((access == null || access == OrgAccess.PRIVATE) && !priv.isNullOrBlank()) Topics.blindOrg(orgId, priv) else orgId
     }
 
     /** Reparte claves en cajas selladas híbridas, en lotes para no superar el tamaño de una transacción. */
@@ -1914,6 +2080,7 @@ class PolisNode(
 
     private suspend fun recompute() = recomputeLock.withLock {
         val (snapshot, ordered, me) = mutex.withLock { Triple(version, tangle.ordered(), identity) }
+        val held = mutex.withLock { tangle.topicSet() }
         if (snapshot == appliedVersion) return@withLock
         val count = ordered.size
         val (reg, orgs) = withContext(Dispatchers.Default) {
@@ -1940,6 +2107,7 @@ class PolisNode(
                     orgKeys = verified,
                     requested = id.requested.filterKeys { it !in admitted },
                     requestedTokens = id.requestedTokens.filterKeys { it !in admitted },
+                    plainOrgs = id.plainOrgs + orgs.values.filter { it.access == OrgAccess.PRIVATE && Topics.org(it.orgId) in held }.map { it.orgId },
                 )
                 if (updated != id) { identity = updated; saveIdentity() }
             }

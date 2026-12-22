@@ -105,6 +105,33 @@ fun OnboardingScreen(ui: Ui) {
     if (restore) RestoreDialog(ui) { restore = false }
 }
 
+/** Hay una identidad guardada que el móvil no puede abrir ahora: no se deja crear otra encima. */
+@Composable
+fun LockedDataScreen(ui: Ui, why: String) {
+    var confirm by remember { mutableStateOf(false) }
+    Scaffold(snackbarHost = { SnackbarHost(ui.snackbar) }, containerColor = Color.White) { pad ->
+        Column(
+            Modifier.padding(pad).padding(24.dp).fillMaxSize().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Spacer(Modifier.heightIn(min = 24.dp))
+            Icon(ui.platform.logo, null, Modifier.size(56.dp), tint = Ink)
+            Text("No se pueden abrir tus datos", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text("$why. Tus datos siguen guardados y no se ha cambiado nada.", style = MaterialTheme.typography.bodyLarge)
+            Hint("Suele ser pasajero: vuelve a intentarlo y, si no funciona, reinicia el móvil.")
+            Button(onClick = { ui.node.start() }, modifier = Modifier.fillMaxWidth()) { Text("Reintentar") }
+            TextButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth()) { Text("Empezar de cero o restaurar una copia") }
+        }
+    }
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text("¿Apartar los datos actuales?") },
+        text = { Text("Polis empezará como recién instalado. Para recuperar tu @usuario necesitarás tu copia de seguridad.") },
+        confirmButton = { TextButton(onClick = { confirm = false; ui.act { ui.node.setAsideLockedData() } }) { Text("Apartar") } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancelar") } },
+    )
+}
+
 /** Identidad creada pero @usuario aún sin publicar: se espera a estar conectado para comprobar que está libre. */
 @Composable
 fun RegisteringScreen(ui: Ui) {

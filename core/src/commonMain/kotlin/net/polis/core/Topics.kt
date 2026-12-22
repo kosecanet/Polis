@@ -9,14 +9,17 @@ package net.polis.core
  *    un nombre está libre basta con ese cubo. Mientras la red es pequeña cada móvil guarda todos;
  *    cuando crece, cada uno custodia una parte y los que necesita (ver [PolisNode]);
  *  - cada organización de la que es miembro o a la que ha pedido entrar;
- *  - su buzón de mensajes directos (uno de 65.536, compartido con otros usuarios).
+ *  - los buzones de mensajes directos, partidos en [MAIL_BUCKETS] cubos que se custodian igual que el
+ *    registro: mientras la red es pequeña todos guardan todos, así que la lista de temas de un móvil
+ *    no dice cuál es el suyo ni con quién habla.
  */
 object Topics {
     const val REG_BUCKETS = 256
     private const val REG_PREFIX = "r:"
     const val MAILBOX_BITS = 16
+    const val MAIL_BUCKETS = 256
     private const val ORG_PREFIX = "o:"
-    private const val MAILBOX_PREFIX = "m:"
+    private const val MAILBOX_PREFIX = "b:"
 
     fun reg(bucket: Int) = REG_PREFIX + bucket
     val ALL_REGISTRY: List<String> = List(REG_BUCKETS) { reg(it) }
@@ -31,12 +34,14 @@ object Topics {
     fun orgName(name: String) = reg(bucket("o", Names.normalizeOrg(name)))
 
     fun org(orgId: String) = ORG_PREFIX + orgId
-    fun mailbox(bucket: Int) = MAILBOX_PREFIX + bucket
+    /** Tema de un buzón: solo cuentan sus 8 bits altos (los mensajes antiguos llevaban 16). */
+    fun mailbox(box: Int) = MAILBOX_PREFIX + (box ushr 8)
+    val ALL_MAIL: List<String> = List(MAIL_BUCKETS) { MAILBOX_PREFIX + it }
 
-    /** Buzón de un destinatario. Solo revela 16 bits del resumen de su clave: lo comparte con muchos otros. */
+    /** Buzón de un destinatario: 8 bits del resumen de su clave (los bajos van a cero para no revelar más). */
     fun mailboxOf(recipientSignPub: String): Int {
         val h = Crypto.sha256("polis-buzon|$recipientSignPub".utf8())
-        return ((h[0].toInt() and 0xff) shl 8) or (h[1].toInt() and 0xff)
+        return (h[0].toInt() and 0xff) shl 8
     }
 
     /**

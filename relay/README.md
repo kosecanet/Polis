@@ -52,3 +52,8 @@ ProxyPassReverse /    http://127.0.0.1:8787/
 ```
 
 La línea `acme-challenge` es imprescindible: sin ella Let's Encrypt no puede validar el dominio y no hay certificado.
+
+### Que Apache no guarde las IP
+
+El puente no registra nada, pero el servidor web sí puede hacerlo. En ISPConfig mira si crece
+`/var/www/polis.canetloroig.info/log/access.log` y, si es así, desactiva el registro de accesos de ese sitio.

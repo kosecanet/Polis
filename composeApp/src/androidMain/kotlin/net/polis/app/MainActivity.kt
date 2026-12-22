@@ -174,7 +174,16 @@ class MainActivity : FragmentActivity(), PlatformActions {
         LocalFile(name, mime, bytes)
     }
 
-    override suspend fun pickFile(mimeTypes: List<String>): LocalFile? = openDocument(mimeTypes)?.let { readUri(it) }
+    override suspend fun pickFile(mimeTypes: List<String>): LocalFile? = openDocument(mimeTypes)?.let { readUri(it) }?.let { f ->
+        // HEIC/AVIF llevan la ubicación dentro y no se pueden limpiar sin más: se pasan a JPEG.
+        if (!Regex("image/(heic|heif|avif).*").matches(f.mime.lowercase())) f
+        else withContext(Dispatchers.Default) {
+            val bmp = decodeBitmap(f.bytes, 4096) ?: error("No se puede quitar la ubicación de esta foto. Conviértela a JPG y vuelve a adjuntarla.")
+            val out = java.io.ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
+            LocalFile(f.name.substringBeforeLast('.') + ".jpg", "image/jpeg", out.toByteArray())
+        }
+    }
 
     override suspend fun loadTextFile(): String? =
         openDocument(listOf("*/*"))?.let { uri -> withContext(Dispatchers.IO) { contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() } } }

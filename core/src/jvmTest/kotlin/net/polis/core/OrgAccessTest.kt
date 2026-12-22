@@ -120,4 +120,44 @@ class OrgAccessTest {
             }
         }
     }
+
+    /** Al irse alguien cambia la clave, y con ella la que lee las solicitudes: quien se fue no las ve. */
+    @Test
+    fun whoLeavesCannotReadNewRequests() = runBlocking {
+        withTimeout(500_000) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val nodes = listOf(47651, 47652, 47653).map { PolisNode(MemoryStorage(), TcpTransport(it), null, scope) }
+            val (a, b, c) = nodes
+            try {
+                nodes.forEach { it.start() }
+                while (nodes.any { !it.state.value.ready }) delay(50)
+                a.createIdentity("ana_sale"); b.createIdentity("beto_sale"); c.createIdentity("carla_entra")
+                b.addPeer("127.0.0.1:47651"); c.addPeer("127.0.0.1:47651")
+                waitFor("registrados", nodes) { nodes.all { it.state.value.registry.users.size == 3 } }
+                a.createOrg("vecinal", "", RolePresets.generic, OrgAccess.REQUEST)
+                val org = a.state.value.orgs.keys.single()
+                waitFor("B conoce #vecinal", nodes) { org in b.state.value.registry.orgs }
+                b.joinOrg(org)
+                val bId = b.state.value.me!!; val cId = c.state.value.me!!
+                waitFor("A ve la solicitud de B", nodes) { a.state.value.orgs[org]!!.pendingJoins.any { it.identity == bId } }
+                a.approveJoin(org, a.state.value.orgs[org]!!.pendingJoins.first { it.identity == bId }, "miembro")
+                waitFor("B es miembro", nodes) { b.state.value.orgs[org]?.isMember(bId) == true }
+
+                b.leave(org)
+                waitFor("A cambia la clave", nodes) { a.state.value.orgs[org]!!.let { !it.isMember(bId) && it.currentEpoch == 1 && !it.staleKey } }
+                waitFor("Clave de ingreso nueva, publicada", nodes) { nodes.all { it.state.value.registry.orgs[org]?.joinBoxPub?.isNotEmpty() == true } }
+
+                c.joinOrg(org)
+                waitFor("A ve la solicitud de C", nodes) { a.state.value.orgs[org]!!.pendingJoins.any { it.identity == cId } }
+                delay(3_000)
+                assertTrue(b.state.value.orgs[org]!!.pendingJoins.none { it.identity == cId }, "B, que se fue, no puede leerla")
+                // Cambiar el tipo de acceso no pierde la clave nueva.
+                a.setAccess(org, OrgAccess.PUBLIC)
+                waitFor("cambio de tipo", nodes) { c.state.value.registry.orgs[org]?.access == OrgAccess.PUBLIC }
+                assertTrue(c.state.value.registry.orgs[org]!!.joinBoxPub.isNotEmpty())
+            } finally {
+                nodes.forEach { it.stop() }; scope.cancel()
+            }
+        }
+    }
 }

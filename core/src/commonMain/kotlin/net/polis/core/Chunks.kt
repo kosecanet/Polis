@@ -26,8 +26,10 @@ object Chunks {
 
     class Encrypted(val ref: FileRef, val chunks: List<Pair<String, ByteArray>>)
 
-    fun encrypt(name: String, mime: String, data: ByteArray): Encrypted {
+    fun encrypt(name: String, mime: String, original: ByteArray): Encrypted {
         val kind = kindOf(mime)
+        // Todo lo que se adjunta pasa por aquí: sale sin ubicación ni datos del móvil.
+        val data = Metadata.strip(original)
         require(data.size <= kind.maxBytes) { "El ${kind.label} supera el máximo de ${kind.maxBytes / (1024 * 1024)} MB" }
         val key = Crypto.randomBytes(32)
         val out = ArrayList<Pair<String, ByteArray>>()

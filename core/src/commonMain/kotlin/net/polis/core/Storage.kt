@@ -1,5 +1,8 @@
 package net.polis.core
 
+/** Hay datos guardados pero ahora no se pueden abrir (p. ej. el almacén de claves del móvil no responde). */
+class StorageLockedException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
 /** Almacenamiento local del nodo. La implementación de Android cifra la identidad con el Keystore. */
 interface Storage {
     fun loadTxs(): List<String>
@@ -18,6 +21,8 @@ interface Storage {
     /** Notas personales (cifradas en el dispositivo como la identidad). Nunca salen del móvil. */
     fun loadNotes(): String? = null
     fun saveNotes(json: String) {}
+    /** Aparta los datos actuales sin borrarlos. */
+    fun setAside() {}
 }
 
 /** Implementación en memoria, útil para pruebas. */

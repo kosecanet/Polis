@@ -27,7 +27,8 @@ class TopicsTest {
         assertEquals(Topics.org(org), Topics.of(TxKind.MSG, orgMsg(org)))
         assertEquals(null, Topics.of(TxKind.MSG, orgMsg("corto")), "Sin organización válida no hay tema")
         val box = Topics.mailboxOf("alguien")
-        assertTrue(box in 0 until 65536)
+        assertTrue(box in 0 until 65536 && box and 0xff == 0, "El buzón solo revela 8 bits")
+        assertEquals(Topics.mailbox(box), Topics.mailbox(box or 0x7f), "Los mensajes antiguos (16 bits) caen en el mismo cubo")
         assertEquals(Topics.mailbox(box), Topics.of(TxKind.DM, encodeJson(DmTx.serializer(), DmTx(listOf("a"), mailbox = box))))
         assertEquals(null, Topics.of(TxKind.DM, encodeJson(DmTx.serializer(), DmTx(listOf("a")))), "Un mensaje directo sin buzón no vale")
         assertEquals(null, Topics.of("raro", "{}"))
@@ -119,16 +120,33 @@ class TopicsTest {
                 assertTrue((a.topicCounts()[topic] ?: 0) >= 3)
                 assertEquals(null, c.topicCounts()[topic], "C no es miembro: no guarda el tema de #barrio")
 
-                // Mensaje directo de A a C: lo guardan A y C (y nadie más, salvo choque de buzón).
+                // Mensaje directo de A a C: lo custodian todos (red pequeña), así nadie sabe para quién es.
                 val cId = c.state.value.me!!
                 a.sendMessage(cId, "Hola Carla", emptyList())
                 waitFor("C recibe el mensaje", nodes) { c.state.value.conversations.any { conv -> conv.messages.any { it.text == "Hola Carla" } } }
                 val box = Topics.mailbox(Topics.mailboxOf(cId))
-                if (Topics.mailboxOf(bId) != Topics.mailboxOf(cId)) assertEquals(null, b.topicCounts()[box])
                 assertEquals(1, c.topicCounts()[box])
+                waitFor("B también custodia el mensaje", nodes) { b.topicCountsNow()[box] == 1 }
+                // Los buzones que anuncia cada móvil son los mismos: no se ve cuál es el suyo ni con quién habla.
+                val mail = nodes.map { n -> n.announcedTopics().filter { Topics.isMailbox(it) }.toSet() }
+                assertEquals(Topics.ALL_MAIL.toSet(), mail[0]); assertEquals(mail[0], mail[1]); assertEquals(mail[1], mail[2])
+
+                // Un desconocido no puede hacer que este móvil siga un tema inventado.
+                val trap = "ab".repeat(16)
+                c.createOrg("cebo", "", RolePresets.generic, OrgAccess.PRIVATE)
+                val bait = c.state.value.registry.orgNames["cebo"]!!.single()
+                waitFor("B conoce #cebo", nodes) { bait in b.state.value.registry.orgs }
+                c.sendMessage(bId, "Te he añadido", emptyList(), addedTo = bait, addedToName = "cebo", addedTopic = trap)
+                waitFor("B recibe la solicitud", nodes) { b.state.value.conversations.any { it.peer == cId && it.request } }
+                assertTrue(Topics.org(trap) !in b.announcedTopics() && Topics.org(bait) !in b.announcedTopics())
+                b.acceptContact(cId)
+                assertTrue(Topics.org(trap) in b.announcedTopics(), "Al aceptarlo, sí")
+                assertTrue(Topics.org(bait) !in b.announcedTopics(), "El identificador público de una privada no se anuncia nunca")
             } finally {
                 nodes.forEach { it.stop() }; scope.cancel()
             }
         }
     }
 }
+
+private fun PolisNode.topicCountsNow() = kotlinx.coroutines.runBlocking { topicCounts() }

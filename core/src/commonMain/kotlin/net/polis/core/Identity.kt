@@ -100,6 +100,13 @@ data class Identity(
     val orgNames: Map<String, String> = emptyMap(),
     /** Cubos del registro que custodia este móvil (todos mientras la red es pequeña). */
     val custody: Int = Topics.REG_BUCKETS,
+    /** Cubos de buzones que custodia (como [custody]). */
+    val mailCustody: Int = Topics.MAIL_BUCKETS,
+    /**
+     * Organizaciones privadas con historia publicada bajo su identificador público (creadas antes de la
+     * 0.17.0 o que antes no eran privadas): hay que seguir también ese tema o no se podrían reconstruir.
+     */
+    val plainOrgs: Set<String> = emptySet(),
     /** Nodo archivo: guarda todo (registro entero, organizaciones públicas, mensajes por entregar, archivos). */
     val archive: Boolean = false,
 ) {
@@ -132,7 +139,7 @@ data class Identity(
         registered = false,
         pseudonyms = emptyMap(), orgKeys = emptyMap(), requested = emptyMap(), requestedTokens = emptyMap(),
         pollKeys = emptyMap(), invites = emptyMap(), dmRead = emptyMap(), orgPq = emptyMap(), subs = emptySet(),
-        orgNames = emptyMap(), custody = Topics.REG_BUCKETS,
+        orgNames = emptyMap(), custody = Topics.REG_BUCKETS, mailCustody = Topics.MAIL_BUCKETS, plainOrgs = emptySet(),
     )
 
     val nodeKeyPair: KeyPair get() = KeyPair(nodePriv.unb64(), nodePub.unb64())

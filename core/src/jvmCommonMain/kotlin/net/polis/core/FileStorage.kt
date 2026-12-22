@@ -38,14 +38,42 @@ open class FileStorage(
      * protegiéndola). Sin ella, quien tuviera el móvil desbloqueado vería al menos a qué
      * organizaciones perteneces. null si no hay [secretCipher] (pruebas).
      */
-    private val dataKey: ByteArray? by lazy {
-        if (secretCipher === SecretCipher.None) return@lazy null
+    private val dataKey: ByteArray? get() = if (secretCipher === SecretCipher.None) null else synchronized(this) { cachedKey ?: readDataKey().also { cachedKey = it } }
+    @Volatile private var cachedKey: ByteArray? = null
+
+    private fun readDataKey(): ByteArray {
         val f = File(dir, "datakey.bin")
-        f.takeIf { it.exists() }?.let { runCatching { secretCipher.decrypt(it.readBytes()) }.getOrNull() }?.takeIf { it.size == 32 }
-            ?: Crypto.randomBytes(32).also { k ->
-                val tmp = File(dir, "datakey.bin.tmp")
-                tmp.writeBytes(secretCipher.encrypt(k)); tmp.renameTo(f)
-            }
+        // Si existe pero no se puede abrir, NO se crea otra: dejaría ilegible todo lo guardado.
+        if (f.exists()) return unlock(f, "la clave de los datos").also { if (it.size != 32) throw StorageLockedException("La clave de los datos está dañada") }
+        return Crypto.randomBytes(32).also { k -> replace(f, secretCipher.encrypt(k)) }
+    }
+
+    /**
+     * Abre un archivo cifrado con [secretCipher]. El almacén de claves de Android falla a veces de forma
+     * pasajera (sobre todo al arrancar): se reintenta y, si sigue sin poder, se avisa en vez de seguir.
+     */
+    private fun unlock(f: File, what: String): ByteArray {
+        var last: Throwable? = null
+        for (wait in longArrayOf(0, 200, 800, 2000)) {
+            if (wait > 0) Thread.sleep(wait)
+            try { return secretCipher.decrypt(f.readBytes()) } catch (e: Exception) { last = e }
+        }
+        throw StorageLockedException("No se puede abrir $what: el almacén de claves del móvil no responde", last)
+    }
+
+    /** Escribe entero en un archivo aparte y lo cambia de golpe: un corte no deja el archivo a medias. */
+    private fun replace(f: File, data: ByteArray) {
+        val tmp = File(dir, f.name + ".tmp")
+        java.io.FileOutputStream(tmp).use { it.write(data); it.fd.sync() }
+        if (!tmp.renameTo(f)) throw java.io.IOException("No se pudo guardar ${f.name}")
+    }
+
+    @Synchronized
+    override fun setAside() {
+        val old = File(dir.parentFile ?: dir, "${dir.name}-apartado-${nowMillis()}")
+        if (!dir.renameTo(old)) throw java.io.IOException("No se pudieron apartar los datos")
+        dir.mkdirs(); chunkDir.mkdirs()
+        cachedKey = null // era la de los datos apartados
     }
 
     private fun sealLine(wire: String): String {
@@ -136,24 +164,20 @@ open class FileStorage(
     private val notesFile = File(dir, "notes.bin")
 
     override fun loadNotes(): String? =
-        if (notesFile.exists()) runCatching { secretCipher.decrypt(notesFile.readBytes()).decodeToString() }.getOrNull() else null
+        if (notesFile.exists()) unlock(notesFile, "tus notas").decodeToString() else null
 
     @Synchronized
     override fun saveNotes(json: String) {
-        val tmp = File(dir, "notes.bin.tmp")
-        tmp.writeBytes(secretCipher.encrypt(json.toByteArray()))
-        tmp.renameTo(notesFile)
+        replace(notesFile, secretCipher.encrypt(json.toByteArray()))
     }
 
     @Synchronized
     override fun loadIdentity(): String? =
-        if (identityFile.exists()) runCatching { secretCipher.decrypt(identityFile.readBytes()).decodeToString() }.getOrNull() else null
+        if (identityFile.exists()) unlock(identityFile, "tu identidad").decodeToString() else null
 
     @Synchronized
     override fun saveIdentity(json: String) {
-        val tmp = File(dir, "identity.tmp")
-        tmp.writeBytes(secretCipher.encrypt(json.encodeToByteArray()))
-        tmp.renameTo(identityFile)
+        replace(identityFile, secretCipher.encrypt(json.encodeToByteArray()))
     }
 
     @Synchronized

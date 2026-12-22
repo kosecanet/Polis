@@ -2,6 +2,7 @@ package net.polis.app
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import net.polis.core.BridgeSocket
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -53,5 +54,40 @@ class OkHttpBridgeSocket private constructor(private val ws: WebSocket, private 
             opened.await()
             return OkHttpBridgeSocket(ws, incoming)
         }
+    }
+}
+
+/** Aviso fijo mientras haya un navegador vinculado, con un botón para cerrarlo. */
+object WebNotice {
+    private const val CHANNEL = "web"
+    private const val ID = 9
+
+    fun watch(app: PolisApplication, web: net.polis.core.WebSessions) {
+        val nm = app.getSystemService(android.app.NotificationManager::class.java)
+        nm.createNotificationChannel(android.app.NotificationChannel(CHANNEL, "Navegador vinculado", android.app.NotificationManager.IMPORTANCE_LOW))
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default).launch {
+            web.sessions.collect { list ->
+                if (list.isEmpty()) { nm.cancel(ID); return@collect }
+                val close = android.app.PendingIntent.getBroadcast(app, 9, android.content.Intent(app, WebCloseReceiver::class.java),
+                    android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+                val open = android.app.PendingIntent.getActivity(app, 10, android.content.Intent(app, MainActivity::class.java)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP), android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+                val n = android.app.Notification.Builder(app, CHANNEL)
+                    .setSmallIcon(R.drawable.ic_stat_polis)
+                    .setContentTitle(if (list.size == 1) "Hay un navegador vinculado" else "Hay ${list.size} navegadores vinculados")
+                    .setContentText("Desde él se puede leer y escribir en tu nombre")
+                    .setContentIntent(open)
+                    .setOngoing(true)
+                    .addAction(android.app.Notification.Action.Builder(null, "Cerrar sesión", close).build())
+                    .build()
+                runCatching { nm.notify(ID, n) }
+            }
+        }
+    }
+}
+
+class WebCloseReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+        (context.applicationContext as? PolisApplication)?.web?.closeAll()
     }
 }

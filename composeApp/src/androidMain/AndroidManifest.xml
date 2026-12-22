@@ -54,6 +54,10 @@
         </receiver>
 
         <receiver
+            android:name=".WebCloseReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".UpdateReceiver"
             android:exported="false" />
 

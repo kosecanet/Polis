@@ -38,6 +38,9 @@ class WebSessions(
     private val showNotes: () -> Boolean,
     /** Huella de la web que acompaña a esta versión de la app (vacía: no se comprueba). */
     private val expectedWeb: String = "",
+    /** Único puente admitido (null: cualquiera, en pruebas). Un QR de otro sitio no abre sesión. */
+    private val allowedRelay: String? = null,
+    private val idleMs: Long = IDLE_MS,
 ) {
     private val _sessions = MutableStateFlow<List<WebSessionInfo>>(emptyList())
     val sessions: StateFlow<List<WebSessionInfo>> = _sessions
@@ -46,6 +49,7 @@ class WebSessions(
     /** Abre la sesión del QR escaneado. Lanza un error si el QR no es de Polis. */
     suspend fun open(qr: String): WebSessionInfo {
         val invite = WebBridge.Invite.parse(qr) ?: error("Este código no es de la web de Polis")
+        check(allowedRelay == null || invite.relay.trimEnd('/') == allowedRelay.trimEnd('/')) { "Este código no es de tu web de Polis: usa otro puente (${invite.relay.take(60)})" }
         val socket = connect(invite.relay.trimEnd('/') + "/" + invite.roomId + "?r=phone")
         val id = Crypto.randomBytes(6).hex()
         val info = WebSessionInfo(id, "Navegador", nowMillis(), invite.relay)
@@ -95,16 +99,17 @@ class WebSessions(
                 delay(700)
                 val st = node.state.value
                 if (st !== last) { last = st; runCatching { push() } }
-                if (nowMillis() - lastActivity > IDLE_MS) { runCatching { send(WebBridge.msg("bye", "reason" to "Sesión caducada por inactividad")) }; socket.close(); break }
+                if (nowMillis() - lastActivity > idleMs) { runCatching { send(WebBridge.msg("bye", "reason" to "Sesión caducada por inactividad")) }; socket.close(); break }
             }
         }
         try {
             while (true) {
                 val frame = socket.receive() ?: break
                 val msg = session.open(frame) ?: break // algo raro: se corta
-                lastActivity = nowMillis()
                 when (msg.str("t")) {
                     "act" -> {
+                        // Solo cuenta lo que se pulsa: la señal periódica («ping») llega aunque no haya nadie delante.
+                        lastActivity = nowMillis()
                         val reply = runCatching { ui.handle(msg.str("a"), msg.obj("v")) }
                         reply.onSuccess { r -> r.message?.let { send(it) } }
                             .onFailure { e -> send(WebBridge.msg("toast", "text" to (e.message ?: "No se pudo hacer"))) }
