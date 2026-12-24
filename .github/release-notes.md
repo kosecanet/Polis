@@ -13,6 +13,9 @@ Versión de pruebas de Polis, firmada con la clave definitiva del proyecto.
 
 La pestaña *Red* muestra los nodos conectados. Si no se encuentran solos, añade a mano la dirección `ip:puerto` que aparece en *Mis direcciones* del otro móvil.
 
+**Novedades 0.17.3:**
+- *Icono nuevo:* la P de Polis con la marca de voto, en la app, las notificaciones, el icono temático de Android y la web.
+
 **Novedades 0.17.2 — privacidad (actualiza todos los móviles a la vez: los mensajes directos no se cruzan con versiones anteriores hasta que las dos personas actualicen):**
 - *Con quién hablas ya no se ve:* los móviles conectados dejan de recibir la lista de buzones de tus contactos. Mientras la red es pequeña todos guardan (cifrados, un mes) los mensajes de todos, así que también llegan mejor a quien está desconectado.
 - *Desconocidos:* hasta que aceptas a alguien no se descargan sus archivos ni se atienden sus avisos de «te he añadido». Tu móvil ya no deja su dirección en su buzón ni en el cubo de tu @usuario.
