@@ -413,6 +413,8 @@ private fun JoinDialog(ui: Ui, onDismiss: () -> Unit) {
     var note by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     val results = remember(query, ui.st.registry, ui.st.orgs) { ui.node.searchOrgs(query) }
+    val link = remember(code) { net.polis.core.PolisLink.find(code) }
+    if (link != null) { LinkDialog(ui, link, onDismiss); return }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Unirme a una organización") },
@@ -430,7 +432,7 @@ private fun JoinDialog(ui: Ui, onDismiss: () -> Unit) {
                     Spacer(Modifier.width(8.dp))
                     Text("Escanear QR")
                 }
-                OutlinedTextField(code, { code = it.trim() }, label = { Text("o pega el código") }, minLines = 2, maxLines = 4)
+                OutlinedTextField(code, { code = it.trim() }, label = { Text("o pega el código o enlace") }, minLines = 2, maxLines = 4)
                 OutlinedTextField(note, { note = it.take(500) }, label = { Text("Mensaje para la administración") }, minLines = 2)
                 Hint("Tu solicitud viaja cifrada: solo la organización puede leerla.")
             }

@@ -122,6 +122,11 @@ interface PlatformActions {
     fun setHideContent(hide: Boolean)
     fun markLockSuggested()
     fun lockNow()
+    /** Enlace de Polis con el que se ha abierto la app, hasta que se atiende. */
+    val incomingLink: StateFlow<String?>
+    fun linkHandled()
+    /** Borra todo lo de la app en este móvil y la cierra: queda como recién instalada. */
+    fun eraseAll()
     val globalDiscovery: StateFlow<Boolean>
     fun setGlobalDiscovery(enabled: Boolean)
     val torEnabled: StateFlow<Boolean>
@@ -260,7 +265,7 @@ fun PolisApp(node: PolisNode, platform: PlatformActions, nav: Navigator) {
                 st.identity == null -> OnboardingScreen(ui)
                 st.identity?.registered == false -> RegisteringScreen(ui)
                 lock.locked && lock.mode != LockMode.NONE -> LockScreen(ui, lock)
-                else -> when (val s = nav.current) {
+                else -> { IncomingLink(ui); when (val s = nav.current) {
                     Screen.Home, Screen.Network, Screen.Security -> MainScreen(ui, s)
                     is Screen.Org -> OrgScreen(ui, s.orgId)
                     is Screen.Debate -> DebateScreen(ui, s.orgId, s.debateId)
@@ -271,7 +276,7 @@ fun PolisApp(node: PolisNode, platform: PlatformActions, nav: Navigator) {
                     is Screen.Page -> PageScreen(ui, s.owner)
                     is Screen.EditPage -> EditPageScreen(ui, s.owner)
                     Screen.Notes -> NotesScreen(ui)
-                }
+                } }
             }
         }
     }

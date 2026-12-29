@@ -81,6 +81,7 @@ fun MessageBubble(ui: Ui, author: String?, text: String, files: List<FileRef>, t
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (author != null) Text("@$author", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 if (text.isNotBlank()) SelectionContainer { Text(text) }
+                MessageLink(ui, text)
                 files.forEach { FileItem(ui, it) }
                 Text(ui.platform.formatTime(time), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -166,7 +167,9 @@ fun NewMessageDialog(ui: Ui, onDismiss: () -> Unit) {
     var code by remember { mutableStateOf("") }
     var showMine by remember { mutableStateOf(false) }
     val results = remember(handle, ui.st.registry) { if (handle.length >= 3) ui.node.findUsers(handle) else emptyList() }
-    fun add(c: String) = ui.act { val peer = ui.node.addContact(c); onDismiss(); ui.nav.go(Screen.Chat(peer)) }
+    var link by remember { mutableStateOf<net.polis.core.PolisLink?>(null) }
+    link?.let { LinkDialog(ui, it, onDismiss); return }
+    fun add(c: String) = net.polis.core.PolisLink.find(c)?.let { link = it } ?: ui.act { val peer = ui.node.addContact(c); onDismiss(); ui.nav.go(Screen.Chat(peer)) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Nuevo mensaje") },
@@ -189,8 +192,8 @@ fun NewMessageDialog(ui: Ui, onDismiss: () -> Unit) {
                 OutlinedButton(onClick = { ui.act { ui.platform.scanQr()?.let { add(it) } } }, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Filled.QrCodeScanner, null); Spacer(Modifier.width(8.dp)); Text("Escanear su código")
                 }
-                OutlinedTextField(code, { code = it.trim() }, label = { Text("o pega su código") }, maxLines = 3)
-                if (code.startsWith("polis-contacto1:")) Button(onClick = { add(code) }) { Text("Añadir y escribir") }
+                OutlinedTextField(code, { code = it.trim() }, label = { Text("o pega su código o enlace") }, maxLines = 3)
+                if (code.startsWith("polis-contacto1:") || net.polis.core.PolisLink.find(code) != null) Button(onClick = { add(code) }) { Text("Abrir") }
                 TextButton(onClick = { showMine = true }) { Text("Mostrar mi código de contacto") }
             }
         },
@@ -215,7 +218,10 @@ fun MyContactDialog(ui: Ui, onDismiss: () -> Unit) {
                 Hint("Quien lo escanee podrá escribirte directamente. Contiene tu identidad pública y tu dirección .onion, nunca tu IP ni claves secretas.")
             }
         },
-        confirmButton = { TextButton(onClick = { ui.platform.shareText(code) }, enabled = code.isNotBlank()) { Text("Compartir") } },
+        confirmButton = {
+            TextButton(onClick = { ui.platform.shareText(code) }, enabled = code.isNotBlank()) { Text("Compartir código") }
+            TextButton(onClick = { ui.act { ui.platform.shareText(ui.node.userLink(ui.me)) } }) { Text("Compartir enlace") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } },
     )
 }
@@ -246,6 +252,7 @@ fun ChatScreen(ui: Ui, peer: String) {
                 },
                 actions = {
                     if (ui.st.registry.pages.containsKey(peer)) PageAction(ui, PageOwner.User(peer))
+                    ShareUserAction(ui, peer)
                     if (conv?.blocked == true) TextButton(onClick = { ui.act { ui.node.setBlocked(peer, false) } }) { Text("Desbloquear") }
                     else IconButton(onClick = { confirmBlock = true }) { Icon(Icons.Filled.Block, "Bloquear") }
                 },

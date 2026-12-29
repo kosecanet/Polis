@@ -148,6 +148,7 @@ fun PageScreen(ui: Ui, owner: PageOwner) {
                 onBack = { ui.nav.back() },
                 title = { Text("Página · " + pageTitle(ui, owner), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 actions = {
+                    if (owner is PageOwner.User) ShareUserAction(ui, owner.signPub)
                     if (editable) IconButton(onClick = { ui.nav.go(Screen.EditPage(owner)) }) { Icon(Icons.Filled.Edit, "Editar") }
                 },
             )

@@ -656,10 +656,30 @@ class PolisNode(
      * Disuelve la organización (solo la fundadora). Es definitivo: desaparece para todos sus miembros,
      * nadie puede volver a entrar y el #nombre queda libre.
      */
-    suspend fun dissolveOrg(orgId: String) {
+    suspend fun dissolveOrg(orgId: String): String {
         val o = state.value.registry.orgs[orgId] ?: error("Organización no encontrada")
         require(isFounder(orgId)) { "Solo quien fundó la organización puede disolverla" }
-        publish(pseudonym(orgId), TxKind.ORGCFG, encodeJson(OrgConfig.serializer(), signedConfig(OrgConfig(orgId, o.access, dissolved = true, name = o.name))))
+        return publish(pseudonym(orgId), TxKind.ORGCFG, encodeJson(OrgConfig.serializer(), signedConfig(OrgConfig(orgId, o.access, dissolved = true, name = o.name)))).id()
+    }
+
+    /** Espera a que otro móvil recoja algo que he publicado. false: de momento solo está en este. */
+    suspend fun waitDelivered(txId: String, timeoutMs: Long): Boolean =
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { while (identity?.unsent.orEmpty().contains(txId)) delay(300); true } ?: false
+
+    /** Espera a que no quede nada por entregar. Devuelve cuánto falta. */
+    suspend fun waitAllDelivered(timeoutMs: Long): Int {
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { while (identity?.unsent.orEmpty().isNotEmpty()) delay(300) }
+        return identity?.unsent.orEmpty().size
+    }
+
+    /** Otro móvil me ha pedido algo mío que faltaba por entregar. */
+    private suspend fun markDelivered(ids: Collection<String>) {
+        val changed = mutex.withLock {
+            val me = identity ?: return
+            val left = me.unsent - ids.toSet()
+            (left.size != me.unsent.size).also { if (it) { identity = me.copy(unsent = left); saveIdentity() } }
+        }
+        if (changed) _state.update { it.copy(identity = identity) }
     }
 
     /** Añade la firma ML-DSA del seudónimo fundador (si la organización se creó con ella). */
@@ -684,10 +704,10 @@ class PolisNode(
      * Entra (pública) o pide entrar (con solicitud) en una organización encontrada en el buscador,
      * sin código de invitación. Las privadas solo admiten gente añadida por su administración.
      */
-    suspend fun joinOrg(orgId: String, note: String = "") {
+    suspend fun joinOrg(orgId: String, note: String = "", token: String = "") {
         val o = state.value.registry.orgs[orgId] ?: error("Organización no encontrada")
         check(o.access != OrgAccess.PRIVATE) { "#${o.display} es privada: solo su administración puede añadirte" }
-        requestJoin(orgId, o.name, o.orgBoxPub, o.orgKemPub, note)
+        requestJoin(orgId, o.name, o.orgBoxPub, o.orgKemPub, note, token)
     }
 
     /** Une a una organización a partir de un código de invitación: añade sus nodos y pide el ingreso. */
@@ -729,6 +749,34 @@ class PolisNode(
     private suspend fun lookupNow(r: Rendezvous, topic: ByteArray) {
         runCatching { r.lookup(topic) }.getOrDefault(emptyList()).take(12).forEach { a -> scope.launch { dial(a) } }
         runCatching { r.announce(topic, transport.port) }
+    }
+
+    /** Enlace para compartir una organización. De las privadas no hay: solo se entra si te añaden. */
+    suspend fun orgLink(orgId: String): String {
+        check(orgOrFail(orgId).access != OrgAccess.PRIVATE) { "A una organización privada solo se entra si te añaden" }
+        val c = InviteCode.decode(inviteCode(orgId)) ?: error("No se pudo crear el enlace")
+        return PolisLink.Org(c.name, orgId, c.token, c.peers.firstOrNull { it.substringBeforeLast(':').endsWith(".onion") }.orEmpty()).encode()
+    }
+
+    fun userLink(signPub: String): String {
+        val handle = state.value.registry.users[signPub]?.handle ?: identity?.takeIf { it.signPub == signPub }?.handle ?: error("Aún no se conoce a este usuario")
+        return PolisLink.User(handle, signPub).encode()
+    }
+
+    /** Al abrir un enlace: busca en la red lo que aún no se conoce. No entra en nada ni escribe a nadie. */
+    suspend fun lookFor(link: PolisLink) {
+        requireIdentity()
+        when (link) {
+            is PolisLink.User -> wantTopic(Topics.user(link.handle))
+            is PolisLink.Org -> {
+                wantTopic(Topics.orgName(link.name))
+                val peer = PeerAddress.parse(link.peer)
+                if (peer != null && allowed(link.peer)) {
+                    mutex.withLock { remember(listOf(link.peer)) }
+                    scope.launch { dial(peer) }
+                }
+            }
+        }
     }
 
     suspend fun approveJoin(orgId: String, join: JoinView, roleId: String) {
@@ -1767,6 +1815,7 @@ class PolisNode(
             is Wire.GetTx -> {
                 val wires = mutex.withLock { msg.ids.take(200).mapNotNull { tangle[it]?.wire() } }
                 if (wires.isNotEmpty()) from.send(Wire.TxData(wires))
+                markDelivered(msg.ids.take(200))
             }
             is Wire.TxData -> onTxData(from, msg)
             is Wire.GetChunk -> {
@@ -2068,6 +2117,7 @@ class PolisNode(
             tangle.add(tx, validate = false)
             storage.appendTx(tx.wire())
             version++
+            identity?.let { identity = it.copy(unsent = it.unsent.filterTo(LinkedHashSet()) { x -> tangle[x] != null } + tx.id()); saveIdentity() }
         }
         recompute()
         syncSubscriptions()
