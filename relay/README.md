@@ -35,6 +35,7 @@ proxy con certificado (Caddy, nginx) que reenvíe `wss://tudominio/ws` a `http:/
 | `POLIS_PUENTE_MB_SALA` | 500 | Datos como mucho por sesión (MB) |
 | `POLIS_PUENTE_HORAS` | 12 | Duración máxima de una sesión (horas) |
 | `POLIS_PUENTE_SALAS_IP` | 5 | Sesiones abiertas a la vez por dirección |
+| `POLIS_PUENTE_ABRIR` | `https://kosecanet.github.io/Polis/abrir.html` | Página para quien abre un enlace `…/a#…` sin tener la app |
 | `POLIS_PUENTE_PROXY` | 1 | Detrás de un proxy: toma la IP de `X-Forwarded-For` para el límite |
 
 ### ISPConfig

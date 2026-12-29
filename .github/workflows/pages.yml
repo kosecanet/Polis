@@ -32,7 +32,7 @@ jobs:
       - name: Preparar
         run: |
           mkdir -p _site
-          cp web/index.html web/app.js web/crypto.js web/config.js web/vendor.js web/style.css web/logo.png web/LICENCIAS-TERCEROS.txt _site/
+          cp web/index.html web/app.js web/crypto.js web/config.js web/vendor.js web/style.css web/logo.png web/abrir.html web/abrir.js web/LICENCIAS-TERCEROS.txt _site/
           # Huella de la web (la misma cuenta que hace la app al compilarse): el móvil la compara.
           H=$(cat web/index.html web/app.js web/crypto.js web/config.js web/vendor.js web/style.css | sha256sum | cut -c1-16)
           echo "export const WEB = '$H';" > _site/version.js

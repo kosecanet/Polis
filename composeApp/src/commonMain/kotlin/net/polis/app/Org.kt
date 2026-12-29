@@ -233,7 +233,14 @@ private fun DissolveDialog(ui: Ui, org: OrgView, onDismiss: () -> Unit) {
         },
         confirmButton = {
             TextButton(onClick = {
-                ui.act { ui.node.dissolveOrg(org.orgId); ui.nav.back(); ui.snackbar.showSnackbar("#${org.name} disuelta") }
+                ui.act {
+                    val id = ui.node.dissolveOrg(org.orgId)
+                    ui.nav.back()
+                    // Los demás solo se enteran cuando otro móvil la recoge.
+                    if (ui.node.waitDelivered(id, 20_000)) ui.snackbar.showSnackbar("#${org.name} disuelta. Ya la ha recibido otro móvil")
+                    else ui.snackbar.showSnackbar("#${org.name} disuelta solo en este móvil de momento. No desinstales Polis hasta que se conecte con otro",
+                        withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Indefinite)
+                }
                 onDismiss()
             }, enabled = net.polis.core.Names.normalizeOrg(typed) == org.name && !ui.busy) {
                 Text("Disolver", color = MaterialTheme.colorScheme.error)
@@ -388,8 +395,9 @@ private fun InviteTab(ui: Ui, org: OrgView) {
     Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text("Que la persona escanee este QR desde Polis → Unirme. Su solicitud te llegará cifrada y podrás aceptarla o rechazarla.")
         if (qr != null) Card { Image(qr, "QR de invitación", Modifier.padding(12.dp).size(260.dp)) }
+        if (org.access != OrgAccess.PRIVATE) Button(onClick = { ui.act { ui.platform.shareText(ui.node.orgLink(org.orgId)) } }, enabled = !ui.busy) { Text("Compartir enlace") }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { ui.platform.shareText(code) }, enabled = code.isNotBlank()) { Text("Compartir código") }
+            OutlinedButton(onClick = { ui.platform.shareText(code) }, enabled = code.isNotBlank()) { Text("Compartir código") }
             OutlinedButton(onClick = { ui.platform.copyText(code) }, enabled = code.isNotBlank()) { Text("Copiar") }
         }
         SelectionContainer { Text(code, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, maxLines = 4, overflow = TextOverflow.Ellipsis) }

@@ -13,6 +13,11 @@ Versión de pruebas de Polis, firmada con la clave definitiva del proyecto.
 
 La pestaña *Red* muestra los nodos conectados. Si no se encuentran solos, añade a mano la dirección `ip:puerto` que aparece en *Mis direcciones* del otro móvil.
 
+**Novedades 0.18.0:**
+- *Enlaces para compartir* a una persona (chat, página o «Mi código de contacto») o a una organización que no sea privada (pestaña Invitar). Al tocarlos se abre Polis y enseña a quién llevan; nunca entran ni escriben solos. Lo que identifica a la persona u organización no llega a ningún servidor web. **Instala antes el puente 0.18.0 en el servidor** para que se abran directamente.
+- *Cambiar de usuario* desde Seguridad, sin desinstalar la app.
+- *Disolver una organización* avisa de si otro móvil ya lo ha recibido. Si no, hay que esperar antes de desinstalar.
+
 **Novedades 0.17.3:**
 - *Icono nuevo:* la P de Polis con la marca de voto, en la app, las notificaciones, el icono temático de Android y la web.
 

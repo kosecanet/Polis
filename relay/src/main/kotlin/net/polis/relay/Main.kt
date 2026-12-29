@@ -10,6 +10,7 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.DefaultWebSocketServerSession
+import io.ktor.server.response.respondRedirect
 import io.ktor.server.websocket.WebSockets
 import io.ktor.server.websocket.pingPeriod
 import io.ktor.server.websocket.timeout
@@ -50,7 +51,13 @@ class Config(
     val maxHours: Long = env("POLIS_PUENTE_HORAS")?.toLongOrNull() ?: 12,
     /** Salas abiertas a la vez por dirección. */
     val roomsPerIp: Int = env("POLIS_PUENTE_SALAS_IP")?.toIntOrNull() ?: 5,
+    /** Página a la que va quien abre un enlace de Polis sin tener la app. */
+    val openPage: String = env("POLIS_PUENTE_ABRIR") ?: "https://kosecanet.github.io/Polis/abrir.html",
 )
+
+/** Dice a Android que los enlaces de este dominio son de la app Polis (huella de su certificado de firma). */
+private val ASSET_LINKS = """[{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"android_app","package_name":"net.polis.app","sha256_cert_fingerprints":["%s"]}}]"""
+    .format("1d41370cb15ecd5d00b1f30e620fb58e7d298f9c531921367cd08feb824f1909".uppercase().chunked(2).joinToString(":"))
 
 private fun env(k: String): String? = System.getenv(k)?.takeIf { it.isNotBlank() }
 
@@ -85,6 +92,9 @@ class Relay(private val cfg: Config) {
         }
         routing {
             get("/") { call.respondText("Puente de Polis: solo reenvía datos cifrados entre tu navegador y tu móvil. Salas abiertas: ${rooms.size}") }
+            get("/.well-known/assetlinks.json") { call.respondText(ASSET_LINKS, io.ktor.http.ContentType.Application.Json) }
+            // Lo que va detrás de # (a quién lleva el enlace) no llega aquí: el navegador lo conserva al redirigir.
+            get("/a") { call.respondRedirect(cfg.openPage) }
             webSocket("/ws/{room}") {
                 val id = call.parameters["room"].orEmpty()
                 val role = call.request.queryParameters["r"]

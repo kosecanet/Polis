@@ -81,6 +81,7 @@ class MainActivity : FragmentActivity(), PlatformActions {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val node = app.node
+        if (savedInstanceState == null) takeLink(intent)
         // Oculta el contenido en capturas y en apps recientes si está activado.
         lifecycleScope.launch {
             app.lock.state.collectLatest { st ->
@@ -94,6 +95,21 @@ class MainActivity : FragmentActivity(), PlatformActions {
             PolisApp(node, this, nav)
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        takeLink(intent)
+    }
+
+    /** Un enlace de Polis abierto desde otra app. Se guarda y se enseña cuando la app está desbloqueada. */
+    private fun takeLink(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        app.incomingLink.value = intent.dataString?.take(500)
+    }
+
+    override val incomingLink get() = app.incomingLink
+    override fun linkHandled() { app.incomingLink.value = null }
+    override fun eraseAll() { getSystemService(android.app.ActivityManager::class.java).clearApplicationUserData() }
 
     override fun onStart() {
         super.onStart()
@@ -302,7 +318,7 @@ class MainActivity : FragmentActivity(), PlatformActions {
     }
 
     override fun shareText(text: String) {
-        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Compartir invitación"))
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Compartir"))
     }
 
     private fun decodeBitmap(bytes: ByteArray, maxSide: Int): Bitmap? = runCatching {

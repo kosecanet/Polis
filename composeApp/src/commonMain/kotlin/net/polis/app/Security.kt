@@ -29,6 +29,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,6 +63,7 @@ fun SecurityTab(ui: Ui) {
     val lock by ui.platform.lockState.collectAsState()
     var pinFor by remember { mutableStateOf(false) }
     var backup by remember { mutableStateOf(false) }
+    var erase by remember { mutableStateOf(false) }
     Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionTitle("Organizaciones")
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -129,9 +131,46 @@ fun SecurityTab(ui: Ui) {
         WebSection(ui)
         HorizontalDivider()
         UpdatesSection(ui)
+        HorizontalDivider()
+        SectionTitle("Cambiar de usuario")
+        Hint("Borra de este móvil tu usuario y todos sus datos, para empezar con otro o restaurar una copia.")
+        OutlinedButton(onClick = { ui.act { if (confirmCurrent(ui, lock)) erase = true } }) { Text("Cambiar de usuario", color = MaterialTheme.colorScheme.error) }
     }
+    if (erase) EraseDialog(ui, onBackup = { erase = false; backup = true }) { erase = false }
     if (pinFor) NewPinDialog(ui, lock) { pinFor = false }
     if (backup) BackupDialog(ui) { backup = false }
+}
+
+/** Borrar el usuario de este móvil. Antes se intenta entregar lo que aún no ha salido de él. */
+@Composable
+private fun EraseDialog(ui: Ui, onBackup: () -> Unit, onDismiss: () -> Unit) {
+    val unsent = remember(ui.st) { ui.node.pendingDelivery() }
+    val founded = remember(ui.st.registry) { ui.st.registry.orgs.values.filter { ui.node.isFounder(it.orgId) }.map { "#" + it.name } }
+    var typed by remember { mutableStateOf("") }
+    val handle = ui.st.identity?.handle.orEmpty()
+    // Con el aviso abierto se sigue intentando; la cuenta baja sola.
+    LaunchedEffect(Unit) { ui.node.waitAllDelivered(60_000) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("¿Borrar @$handle de este móvil?") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Se borran tus claves, mensajes, notas y organizaciones de este móvil. Sin una copia de seguridad, @$handle no se puede recuperar.")
+                if (founded.isNotEmpty()) Text("Has fundado ${founded.joinToString()}. Sin copia, nadie podrá disolverlas ni cambiar su tipo.", color = MaterialTheme.colorScheme.error)
+                if (unsent > 0) Text("Quedan $unsent cambios que ningún otro móvil ha recibido (mensajes, una disolución…). Si borras ahora, se pierden. Espera a tener conexión con otro móvil.",
+                    color = MaterialTheme.colorScheme.error)
+                OutlinedButton(onClick = onBackup) { Text("Hacer antes una copia de seguridad") }
+                OutlinedTextField(typed, { typed = it.trim().take(30) }, label = { Text("Escribe $handle para confirmar") }, singleLine = true)
+                Hint("La app se cerrará. Al abrirla empezará como recién instalada.")
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { ui.platform.eraseAll() }, enabled = handle.isNotEmpty() && typed.removePrefix("@").equals(handle, ignoreCase = true)) {
+                Text(if (unsent > 0) "Borrar igualmente" else "Borrar", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
 }
 
 /** Confirma la identidad con el método actual antes de una acción sensible. */

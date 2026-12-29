@@ -25,6 +25,8 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 class PolisApplication : Application() {
+    /** Enlace pendiente de enseñar. */
+    val incomingLink = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     lateinit var node: PolisNode
         private set
     lateinit var background: BackgroundController
