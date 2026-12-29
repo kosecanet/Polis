@@ -144,7 +144,7 @@ fun SecurityTab(ui: Ui) {
 /** Borrar el usuario de este móvil. Antes se intenta entregar lo que aún no ha salido de él. */
 @Composable
 private fun EraseDialog(ui: Ui, onBackup: () -> Unit, onDismiss: () -> Unit) {
-    val unsent = ui.st.identity?.unsent.orEmpty().size
+    val unsent = remember(ui.st) { ui.node.pendingDelivery() }
     val founded = remember(ui.st.registry) { ui.st.registry.orgs.values.filter { ui.node.isFounder(it.orgId) }.map { "#" + it.name } }
     var typed by remember { mutableStateOf("") }
     val handle = ui.st.identity?.handle.orEmpty()

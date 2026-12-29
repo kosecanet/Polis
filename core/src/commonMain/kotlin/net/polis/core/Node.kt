@@ -664,12 +664,22 @@ class PolisNode(
 
     /** Espera a que otro móvil recoja algo que he publicado. false: de momento solo está en este. */
     suspend fun waitDelivered(txId: String, timeoutMs: Long): Boolean =
-        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { while (identity?.unsent.orEmpty().contains(txId)) delay(300); true } ?: false
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { while (identity?.unsent.orEmpty().containsKey(txId)) delay(300); true } ?: false
 
     /** Espera a que no quede nada por entregar. Devuelve cuánto falta. */
     suspend fun waitAllDelivered(timeoutMs: Long): Int {
-        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { while (identity?.unsent.orEmpty().isNotEmpty()) delay(300) }
-        return identity?.unsent.orEmpty().size
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { while (pendingDelivery() > 0) delay(300) }
+        return pendingDelivery()
+    }
+
+    /** Cuánto hay por entregar que le importe a alguien: lo de una organización donde solo estoy yo no cuenta. */
+    fun pendingDelivery(): Int {
+        val me = identity ?: return 0
+        if (me.unsent.isEmpty()) return 0
+        val shared = HashSet<String>()
+        state.value.orgs.values.filter { it.members.size > 1 }.forEach { shared += Topics.org(it.orgId); shared += Topics.org(wireOrgId(it.orgId)) }
+        me.requested.keys.forEach { shared += Topics.org(it) }
+        return me.unsent.values.count { Topics.orgIdOf(it) == null || it in shared }
     }
 
     /** Otro móvil me ha pedido algo mío que faltaba por entregar. */
@@ -2117,7 +2127,7 @@ class PolisNode(
             tangle.add(tx, validate = false)
             storage.appendTx(tx.wire())
             version++
-            identity?.let { identity = it.copy(unsent = it.unsent.filterTo(LinkedHashSet()) { x -> tangle[x] != null } + tx.id()); saveIdentity() }
+            identity?.let { identity = it.copy(unsent = it.unsent.filterKeys { x -> tangle[x] != null } + (tx.id() to topic)); saveIdentity() }
         }
         recompute()
         syncSubscriptions()

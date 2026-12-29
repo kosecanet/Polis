@@ -70,8 +70,8 @@ data class Identity(
     val dmRead: Map<String, Long> = emptyMap(),
     /** Códigos de contacto añadidos (claves para escribir aunque aún no se haya sincronizado el registro). */
     val contactCards: Map<String, ContactCard> = emptyMap(),
-    /** Lo que he publicado y aún no ha recogido ningún otro móvil: si se borra la app, se pierde. */
-    val unsent: Set<String> = emptySet(),
+    /** Lo que he publicado y aún no ha recogido ningún otro móvil: si se borra la app, se pierde. (transacción -> tema) */
+    val unsent: Map<String, String> = emptyMap(),
     /** Permite que la administración de una organización me añada sin que yo lo pida. */
     val allowAdd: Boolean = false,
     /**
