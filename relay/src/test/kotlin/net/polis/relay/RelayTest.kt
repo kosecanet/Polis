@@ -130,11 +130,11 @@ class RelayTest {
 
                 // Enlaces: el dominio reconoce a la app y, sin ella, se va a la página de ayuda.
                 val http = HttpClient(ClientCIO) { followRedirects = false }
-                val web = relay.replace("ws://", "http://").removeSuffix("/ws")
-                val assets = http.get("$web/.well-known/assetlinks.json")
+                val base = relay.replace("ws://", "http://").removeSuffix("/ws")
+                val assets = http.get("$base/.well-known/assetlinks.json")
                 assertTrue(assets.headers["Content-Type"].orEmpty().startsWith("application/json"))
                 assertTrue(Regex("\"([0-9A-F]{2}:){31}[0-9A-F]{2}\"").containsMatchIn(assets.bodyAsText()) && "net.polis.app" in assets.bodyAsText())
-                assertEquals("https://kosecanet.github.io/Polis/abrir.html", http.get("$web/a").headers["Location"])
+                assertEquals("https://kosecanet.github.io/Polis/abrir.html", http.get("$base/a").headers["Location"])
 
                 // Un QR que lleva a otro puente no abre sesión.
                 val strict = WebSessions(node, scope, { error("no debe conectar") }, { it.toString() }, { true }, allowedRelay = "wss://polis.canetloroig.info/ws")
