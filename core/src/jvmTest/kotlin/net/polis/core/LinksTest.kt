@@ -43,7 +43,7 @@ class LinksTest {
 
     /** La disolución llega a los demás, y se sabe si aún no ha salido de este móvil. */
     @Test
-    fun dissolvingIsConfirmedByAnotherPhone() = runBlocking {
+    fun dissolvingIsConfirmedByAnotherPhone() = runBlocking<Unit> {
         withTimeout(300_000) {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val a = PolisNode(MemoryStorage(), TcpTransport(47671), null, scope)
